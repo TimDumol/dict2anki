@@ -1,0 +1,7 @@
+# Require owner review for security-sensitive changes when branch rules enforce CODEOWNERS.
+/.github/ @TimDumol
+/scripts/ @TimDumol
+/build.gradle.kts @TimDumol
+/settings.gradle.kts @TimDumol
+/gradle.properties @TimDumol
+/app/build.gradle.kts @TimDumol
