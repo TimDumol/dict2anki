@@ -38,6 +38,8 @@ class DeferredGenerationWorker internal constructor(
             DeferredGenerationEnvironment(GenerationQueueStore(prefs),
                 { prefs.getString("openrouter_key", "").orEmpty() },
                 CardGenerationRunner(context.applicationContext,
+                    // Fixed basename in the private app directory; no external path input.
+                    // foxguard: ignore[kt/no-path-traversal]
                     MdxDictionary(context.contentResolver, File(context.filesDir, "dictionary-index.sqlite")),
                     OpenRouterClient(), FlashcardImageClient()))
         }
@@ -121,7 +123,9 @@ class DeferredGenerationWorker internal constructor(
 
         private fun notifyReady(context: Context, word: String) {
             val manager = androidx.core.app.NotificationManagerCompat.from(context)
-            if (!manager.areNotificationsEnabled()) return
+            if (!manager.areNotificationsEnabled()) {
+                return
+            }
             val system = context.getSystemService(android.app.NotificationManager::class.java)
             system.createNotificationChannel(android.app.NotificationChannel(
                 "review", "Cards ready for review", android.app.NotificationManager.IMPORTANCE_DEFAULT))

@@ -31,3 +31,11 @@ replay_pid*
 build/
 app/build/
 local.properties
+
+# Local credentials and signing material
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties
+*.apk

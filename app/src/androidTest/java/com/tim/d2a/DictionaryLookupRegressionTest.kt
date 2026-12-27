@@ -16,6 +16,8 @@ class DictionaryLookupRegressionTest {
 
     @Test fun resolvesAliasesAndChainsWithoutExposingMissingOrCyclicLinks() = runBlocking {
         for (persistent in listOf(false, true)) {
+            // Private test cache, constant prefix and locally generated numeric suffix.
+            // foxguard: ignore[kt/no-path-traversal]
             val file = if (persistent) File(context.cacheDir, "aliases-${System.nanoTime()}.sqlite") else null
             val dictionary = MdxDictionary(context.contentResolver, file)
             dictionary.import(uri("aliases"))
@@ -30,7 +32,7 @@ class DictionaryLookupRegressionTest {
 
     @Test fun retainsDifferentSensesOfTheSameHeadword() = runBlocking {
         for (persistent in listOf(false, true)) {
-            // test filename uses a fixed prefix and a numeric monotonic timestamp.
+            // Private test cache, constant prefix and locally generated numeric suffix.
             // foxguard: ignore[kt/no-path-traversal]
             val file = if (persistent) File(context.cacheDir, "senses-${System.nanoTime()}.sqlite") else null
             val dictionary = MdxDictionary(context.contentResolver, file)

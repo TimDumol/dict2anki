@@ -154,8 +154,9 @@ internal fun rememberImageControls(
 @Composable
 internal fun ReadingImage(filename: String) {
     val context = LocalContext.current
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, filename) {
-        value = withContext(Dispatchers.IO) {
+    var bitmap by remember(filename) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(filename) {
+        bitmap = withContext(Dispatchers.IO) {
             if (!Regex("dictanki_[a-f0-9-]+\\.png").matches(filename)) return@withContext null
             val path = File(context.filesDir, "images/$filename").path
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }

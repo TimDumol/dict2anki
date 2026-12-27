@@ -2486,8 +2486,11 @@ private fun createSecurePreferences(context: Context): SharedPreferences = runCa
         EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
     )
-}.getOrElse {
-    context.getSharedPreferences("dict_anki_settings", Context.MODE_PRIVATE)
+}.getOrElse { failure ->
+    // Never downgrade API keys or saved study data to plaintext on Keystore failure.
+    // Startup displays this error and offers Retry without deleting existing data.
+    throw IllegalStateException("Could not unlock encrypted settings. Unlock your device and retry. " +
+        "If this persists, restore access to your device Keystore before continuing.", failure)
 }
 
 private const val KEY_ANKI_DECK = "anki_deck_id"
