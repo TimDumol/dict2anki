@@ -6,9 +6,10 @@ import org.junit.Test
 
 class OpenRouterConnectionTest {
     @Test fun credentialsCannotFollowRedirects() {
-        val connection = openRouterConnection("https://openrouter.ai/api/v1/chat/completions")
-        try { assertFalse(connection.instanceFollowRedirects) }
-        finally { connection.disconnect() }
+        val client = openRouterHttpClient()
+        assertFalse(client.followRedirects)
+        assertFalse(client.followSslRedirects)
+        assertFalse(client.retryOnConnectionFailure)
     }
 
     @Test fun rejectsUntrustedCredentialDestinationsBeforeConnecting() {
@@ -23,7 +24,7 @@ class OpenRouterConnectionTest {
             "https://openrouter.ai/other/models",
             "https://openrouter.ai/api/v1/models#fragment",
         ).forEach { endpoint ->
-            assertThrows(endpoint, IllegalArgumentException::class.java) { openRouterConnection(endpoint) }
+            assertThrows(endpoint, IllegalArgumentException::class.java) { validateOpenRouterEndpoint(endpoint) }
         }
     }
 }

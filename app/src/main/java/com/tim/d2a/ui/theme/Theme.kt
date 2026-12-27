@@ -4,6 +4,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import android.app.Activity
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
@@ -31,7 +35,10 @@ private val LightColors = lightColorScheme(
     onSurface = Ink,
     surfaceVariant = Color(0xFFF0F2F7),
     onSurfaceVariant = Muted,
-    outline = Color(0xFFD8DFEB),
+    outline = Color(0xFF75839A),
+    outlineVariant = Color(0xFFD5DDE9),
+    surfaceContainerLow = Color(0xFFF0F4FA),
+    surfaceContainerHigh = Color(0xFFE9EFF8),
 )
 
 private val DarkColors = darkColorScheme(
@@ -41,19 +48,34 @@ private val DarkColors = darkColorScheme(
     onPrimaryContainer = Color(0xFFE0E6FF),
     secondary = Color(0xFF8DE1B3),
     onSecondary = Color(0xFF00391D),
-    background = Color(0xFF101522),
+    secondaryContainer = Color(0xFF153F30),
+    onSecondaryContainer = Color(0xFFA8F0C8),
+    background = Color(0xFF0C111B),
     onBackground = Color(0xFFE9EDF6),
-    surface = Color(0xFF171D2A),
+    surface = Color(0xFF1A2332),
     onSurface = Color(0xFFE9EDF6),
     surfaceVariant = Color(0xFF252C3B),
     onSurfaceVariant = Color(0xFFB3BDCF),
-    outline = Color(0xFF3D475B),
+    outline = Color(0xFF8293AD),
+    outlineVariant = Color(0xFF3A4960),
+    surfaceContainerLow = Color(0xFF101927),
+    surfaceContainerHigh = Color(0xFF263449),
 )
 
 @Composable
 fun DictAnkiTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val view = LocalView.current
+    if (!view.isInEditMode) SideEffect {
+        (view.context as? Activity)?.window?.let { window ->
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        colorScheme = if (dark) DarkColors else LightColors,
         content = content,
     )
 }

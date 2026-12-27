@@ -103,28 +103,6 @@ open class AnkiDroidClient(private val context: Context, providerAuthority: Stri
         check(queryRows(decks).any { it.long("deck_id") == destination.deck.id }) {
             "The selected AnkiDroid deck is no longer available."
         }
-        AnkiStudyNoteSpec.validationError(draft)?.let { error(it) }
-        var mediaName = draft.imageFilename
-        if (mediaName.isNotBlank()) {
-            check(Regex("dictanki_[a-f0-9-]+\\.png").matches(mediaName)) { "Invalid image filename." }
-            val image = java.io.File(context.filesDir, "images/$mediaName")
-            check(image.isFile) { "The flashcard image is missing. Remove it or generate another image." }
-            val source = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.images", image)
-            context.grantUriPermission("com.ichi2.anki", source, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            try {
-                val imported = resolver.insert(Uri.withAppendedPath(root, "media"), ContentValues().apply {
-                    put("file_uri", source.toString())
-                    put("preferred_name", mediaName)
-                }) ?: error("AnkiDroid could not import the flashcard image.")
-                mediaName = imported.lastPathSegment ?: error("AnkiDroid returned an invalid media name.")
-            } finally { context.revokeUriPermission(source, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        }
-        val fields = AnkiStudyNoteSpec.buildFields(draft, mediaName)
-        val values = ContentValues().apply {
-            put("mid", destination.modelId)
-            put("flds", AnkiStudyNoteSpec.encodeFields(fields))
-            put("tags", draft.tags.split(',', ' ', '\n').filter { it.isNotBlank() }.joinToString(" "))
-        }
         // Persist the provider receipt before any follow-up operation. Retrying resumes this note.
         val receipts = context.getSharedPreferences("anki_save_receipts", Context.MODE_PRIVATE)
         val receiptKey = draft.noteKey
@@ -139,6 +117,28 @@ open class AnkiDroidClient(private val context: Context, providerAuthority: Stri
             }
             existingUri
         } else {
+            AnkiStudyNoteSpec.validationError(draft)?.let { error(it) }
+            var mediaName = draft.imageFilename
+            if (mediaName.isNotBlank()) {
+                check(Regex("dictanki_[a-f0-9-]+\\.png").matches(mediaName)) { "Invalid image filename." }
+                val image = java.io.File(context.filesDir, "images/$mediaName")
+                check(image.isFile) { "The flashcard image is missing. Remove it or generate another image." }
+                val source = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.images", image)
+                context.grantUriPermission("com.ichi2.anki", source, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    val imported = resolver.insert(Uri.withAppendedPath(root, "media"), ContentValues().apply {
+                        put("file_uri", source.toString())
+                        put("preferred_name", mediaName)
+                    }) ?: error("AnkiDroid could not import the flashcard image.")
+                    mediaName = imported.lastPathSegment ?: error("AnkiDroid returned an invalid media name.")
+                } finally { context.revokeUriPermission(source, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+            val fields = AnkiStudyNoteSpec.buildFields(draft, mediaName)
+            val values = ContentValues().apply {
+                put("mid", destination.modelId)
+                put("flds", AnkiStudyNoteSpec.encodeFields(fields))
+                put("tags", draft.tags.split(',', ' ', '\n').filter { it.isNotBlank() }.joinToString(" "))
+            }
             check(receipts.edit().putString(receiptKey, "pending").commit()) {
                 "Could not store a save receipt. Free device storage and try again. No note was added."
             }

@@ -10,11 +10,13 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
@@ -34,16 +36,15 @@ class LookupDirectionE2ETest {
     @Test fun lookupStartsWithEmptyInputAndNoResults() {
         showApp(TestOpenRouterService())
         composeRule.onNodeWithText("Word or phrase").assertTextContains("", substring = false)
-        composeRule.onNodeWithTag("generate-card").performScrollTo().assertIsNotEnabled()
+        composeRule.onNodeWithTag("generate-card").assertIsNotEnabled()
         composeRule.onNodeWithText("serendipity", substring = true).assertDoesNotExist()
     }
 
-    @Test fun tappingWordSelectsAllForReplacement() {
+    @Test fun clearButtonAllowsReplacement() {
         showApp(TestOpenRouterService())
         val field = composeRule.onNodeWithText("Word or phrase")
         field.performTextReplacement("previous phrase")
-        field.performTouchInput { click() }
-        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Clear word or phrase").performClick()
         field.performTextInput("nuevo")
         field.assertTextContains("nuevo", substring = false)
     }
@@ -69,12 +70,14 @@ class LookupDirectionE2ETest {
             }
         })
         composeRule.onNodeWithText("Word or phrase").performTextReplacement("serendipity")
+        composeRule.onNodeWithText("Options").performClick()
         composeRule.onNodeWithTag("lookup-direction:ENGLISH_TO_SPANISH").performClick()
-        composeRule.onNodeWithText("Look up in Demo dictionary").performClick()
-        composeRule.onNodeWithText("Add context").performClick()
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.onNodeWithText("Word or phrase").performImeAction()
+        composeRule.onNodeWithText("+ Context").performClick()
         composeRule.onNodeWithText("Where did you hear it?").performTextReplacement("An unexpected discovery during a trip.")
-        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasText("Create study card"))
-        composeRule.onNodeWithText("Create study card").performClick()
+        composeRule.onNodeWithTag("generate-card").performClick()
+        reviewGeneratedDraft(composeRule)
         composeRule.onNodeWithTag("card-editor-screen-list").performScrollToNode(hasTestTag("spanish-word-field"))
         composeRule.onNodeWithTag("spanish-word-field").assertTextContains("serendipia")
         composeRule.onNodeWithTag("include-production-switch").assertIsOn()
@@ -95,14 +98,16 @@ class LookupDirectionE2ETest {
             ): AiCardContent = error("Offline")
         })
         composeRule.onNodeWithText("Word or phrase").performTextReplacement("serendipity")
+        composeRule.onNodeWithText("Options").performClick()
         composeRule.onNodeWithTag("lookup-direction:ENGLISH_TO_SPANISH").performClick()
-        composeRule.onNodeWithText("Look up in Demo dictionary").performClick()
-        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasText("Create study card"))
-        composeRule.onNodeWithText("Create study card").performClick()
-        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasText("Offline"))
-        composeRule.onNodeWithText("Offline").assertExists()
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.onNodeWithText("Word or phrase").performImeAction()
+        composeRule.onNodeWithTag("generate-card").performClick()
+        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasText("Offline", substring = true))
+        composeRule.onNodeWithText("Offline", substring = true).assertExists()
         composeRule.onNodeWithTag("card-editor-screen-list").assertDoesNotExist()
-        composeRule.onNodeWithText("Create study card").assertIsEnabled()
+        composeRule.onNodeWithText("Word or phrase").performScrollTo().performTextReplacement("retry")
+        composeRule.onNodeWithTag("generate-card").assertIsEnabled()
     }
 
     @Test fun unmatchedEnglishPhraseUsesCurrentInputAndPreviewsFields() {
@@ -136,9 +141,12 @@ class LookupDirectionE2ETest {
                 )
             }
         })
+        composeRule.onNodeWithText("Options").performClick()
         composeRule.onNodeWithTag("lookup-direction:${direction.name}").performClick()
+        composeRule.onNodeWithText("Done").performClick()
         composeRule.onNodeWithText("Word or phrase").performTextReplacement(phrase)
-        composeRule.onNodeWithTag("generate-card").performScrollTo().performClick()
+        composeRule.onNodeWithTag("generate-card").performClick()
+        reviewGeneratedDraft(composeRule)
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("card-editor-screen-list").fetchSemanticsNodes().isNotEmpty()
         }
@@ -153,9 +161,13 @@ class LookupDirectionE2ETest {
     }
 
     private fun showApp(service: OpenRouterService) {
-        composeRule.activity.runOnUiThread {
+        val prefs = composeRule.activity.getSharedPreferences("lookup_direction_fixture", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("notification_permission_requested", true).commit()
+        composeRule.runOnUiThread {
             composeRule.activity.setContent {
-                DictAnkiTheme { DictAnkiApp(openRouterService = service, persistSettings = false) }
+                DictAnkiTheme {
+                    DictAnkiApp(openRouterService = service, persistSettings = false, preferencesOverride = prefs)
+                }
             }
         }
         connectTestAi(composeRule)

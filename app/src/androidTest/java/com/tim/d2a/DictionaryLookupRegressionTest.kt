@@ -14,6 +14,20 @@ class DictionaryLookupRegressionTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
     private fun uri(name: String) = Uri.parse("content://com.tim.d2a.dictionary-fixtures/$name.mdx")
 
+    @Test fun resolvesAliasesAndChainsWithoutExposingMissingOrCyclicLinks() = runBlocking {
+        for (persistent in listOf(false, true)) {
+            val file = if (persistent) File(context.cacheDir, "aliases-${System.nanoTime()}.sqlite") else null
+            val dictionary = MdxDictionary(context.contentResolver, file)
+            dictionary.import(uri("aliases"))
+            for (query in listOf("trámite", "trámites", "tramites")) {
+                val entries = dictionary.lookup(query).entries
+                assertEquals(listOf("A procedure."), entries.map { it.definition })
+                assertEquals("trámite", entries.single().headword)
+            }
+            for (query in listOf("missing", "loop", "cycle")) assertEquals(emptyList<Any>(), dictionary.lookup(query).entries)
+        }
+    }
+
     @Test fun retainsDifferentSensesOfTheSameHeadword() = runBlocking {
         for (persistent in listOf(false, true)) {
             // test filename uses a fixed prefix and a numeric monotonic timestamp.

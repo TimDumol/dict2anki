@@ -23,7 +23,7 @@ class DeckSelectionE2ETest {
 
     @Test fun selectedDeckIsUsedAndRestoredAfterAppRemount() {
         val prefs = composeRule.activity.getSharedPreferences("deck-selection-test", Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
+        prefs.edit().clear().putBoolean("notification_permission_requested", true).commit()
         val mount = mutableStateOf(0)
         composeRule.activity.runOnUiThread {
             composeRule.activity.setContent {
@@ -38,6 +38,7 @@ class DeckSelectionE2ETest {
         connectTestAi(composeRule, returnToLookup = false)
         composeRule.onNodeWithTag("settings-screen-list").performScrollToNode(hasTestTag("deck-picker-button"))
         selectSpanishDeck()
+        composeRule.waitUntil(5_000) { prefs.getString("anki_deck_id", null) == "202" }
         assertEquals("202", prefs.getString("anki_deck_id", null))
         composeRule.onNodeWithContentDescription("Back").performClick()
         generateDraft()
@@ -50,7 +51,8 @@ class DeckSelectionE2ETest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("lookup-screen-list").fetchSemanticsNodes().isNotEmpty()
         }
-        generateDraft()
+        composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.onNodeWithTag("settings-screen-list").performScrollToNode(hasTestTag("deck-picker-button"))
         composeRule.onNodeWithTag("deck-picker-button").assertTextContains("Languages::Spanish")
         prefs.edit().clear().commit()
     }
@@ -106,7 +108,8 @@ class DeckSelectionE2ETest {
         composeRule.onNodeWithTag("add-to-anki").assertIsDisplayed()
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
         composeRule.onNodeWithTag("lookup-screen-list").assertIsDisplayed()
-        composeRule.onNodeWithText("Word or phrase").assertTextContains("serendipity")
+        composeRule.onNodeWithText("Word or phrase").assertTextContains("", substring = false)
+        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("resume-draft"))
         composeRule.onNodeWithTag("resume-draft").performClick()
         composeRule.onNodeWithTag("include-production-switch").assertIsOff()
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
@@ -116,26 +119,70 @@ class DeckSelectionE2ETest {
         composeRule.onNodeWithTag("lookup-screen-list").assertIsDisplayed()
     }
 
-    @Test fun saveFeedbackStaysVisibleAndUnchangedCardsCannotBeAddedTwice() {
+    @Test fun savingFromReviewReturnsToLookupAndMarksWordAdded() {
         showApp()
         generateDraft()
         selectSpanishDeck()
-        composeRule.onNodeWithTag("card-editor-screen-list")
-            .performScrollToNode(hasTestTag("dictionary-notes-field"))
         composeRule.onNodeWithTag("add-to-anki").performClick()
         composeRule.waitUntil(5_000) { anki.noteCalls == 1 }
-        composeRule.onNodeWithText("Added to Languages::Spanish").assertIsDisplayed()
-        composeRule.onNodeWithTag("add-to-anki").assertIsNotEnabled()
+        composeRule.onNodeWithTag("lookup-screen-list").assertIsDisplayed()
+        composeRule.onNodeWithTag("reading-result").assertDoesNotExist()
+        composeRule.onNodeWithTag("resume-draft").assertDoesNotExist()
+        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("show-added-words"))
+        composeRule.onNodeWithTag("show-added-words").performClick()
+        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("word-item:serendipia:Added to Anki"))
+        composeRule.onNodeWithTag("word-item:serendipia:Added to Anki").performClick()
+        composeRule.onNodeWithText("Add to Anki", substring = false).assertDoesNotExist()
+        assertEquals(1, anki.noteCalls)
+    }
+
+    @Test fun addingFromMainScreenClearsTheFinishedWord() {
+        showApp()
+        generateDraft()
+        selectSpanishDeck()
         composeRule.runOnIdle { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
-        composeRule.onNodeWithTag("resume-draft").performClick()
-        composeRule.onNodeWithTag("add-to-anki").assertIsNotEnabled()
-        composeRule.onNodeWithTag("include-production-switch").performClick()
-        composeRule.onNodeWithTag("add-to-anki").assertIsEnabled().performClick()
-        composeRule.waitUntil(5_000) { anki.noteCalls == 2 }
-        composeRule.onNodeWithTag("include-production-switch").performClick()
-        composeRule.onNodeWithTag("add-to-anki").assertIsNotEnabled()
-        assertEquals(2, anki.noteCalls)
-        assertEquals(2, anki.noteKeys.distinct().size)
+        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("word-item:serendipia:Ready to add"))
+        composeRule.onNodeWithTag("word-item:serendipia:Ready to add").performClick()
+        composeRule.onNodeWithText("Add to Anki", substring = false).performClick()
+        composeRule.waitUntil(5_000) { anki.noteCalls == 1 }
+        composeRule.onNodeWithTag("reading-result").assertDoesNotExist()
+        composeRule.onNodeWithTag("resume-draft").assertDoesNotExist()
+    }
+
+    @Test fun savingOneDraftOpensTheNextWithoutReturningToLookup() {
+        val prefs = composeRule.activity.getSharedPreferences("draft-review-test", Context.MODE_PRIVATE)
+        val first = CardDraft("casa", "[[casa]]", "house", "house", "", "", "", "house", "casa", noteKey = "first")
+        val second = CardDraft("libro", "[[libro]]", "book", "book", "", "", "", "book", "libro", noteKey = "second")
+        prefs.edit().clear()
+            .putString("draft_archive", DraftStorage.encode(listOf(first)))
+            .putString("draft", DraftStorage.encode(listOf(second)))
+            .putString("anki_deck_id", "202")
+            .commit()
+        try {
+            composeRule.runOnUiThread {
+                composeRule.activity.setContent {
+                    DictAnkiTheme { DictAnkiApp(preferencesOverride = prefs, ankiOperationsOverride = anki) }
+                }
+            }
+            composeRule.waitUntil(5_000) {
+                composeRule.onAllNodesWithTag("lookup-screen-list").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("resume-draft"))
+            composeRule.onNodeWithTag("resume-draft").performClick()
+            composeRule.waitUntil(5_000) {
+                runCatching { composeRule.onNodeWithTag("add-to-anki").assertIsEnabled() }.isSuccess
+            }
+            composeRule.onNodeWithTag("add-to-anki").performClick()
+            composeRule.onNodeWithText("Added casa to Languages::Spanish").assertIsDisplayed()
+            composeRule.onNodeWithTag("card-editor-screen-list").performScrollToNode(hasTestTag("spanish-word-field"))
+            composeRule.onNodeWithTag("spanish-word-field").assertTextContains("libro")
+            composeRule.onNodeWithTag("add-to-anki").assertIsEnabled().performClick()
+            composeRule.onNodeWithTag("lookup-screen-list").assertIsDisplayed()
+            composeRule.onNodeWithTag("reading-result").assertDoesNotExist()
+            assertEquals(listOf("first", "second"), anki.noteKeys)
+        } finally {
+            prefs.edit().clear().commit()
+        }
     }
 
     @Test fun failedSaveShowsFeedbackAndAllowsRetry() {
@@ -151,16 +198,18 @@ class DeckSelectionE2ETest {
         anki.writeError = null
         composeRule.onNodeWithTag("add-to-anki").performClick()
         composeRule.waitUntil(5_000) { anki.noteCalls == 1 }
-        composeRule.onNodeWithText("Added to Languages::Spanish").assertIsDisplayed()
-        composeRule.onNodeWithTag("add-to-anki").assertIsNotEnabled()
+        composeRule.onNodeWithTag("lookup-screen-list").assertIsDisplayed()
+        composeRule.onNodeWithTag("reading-result").assertDoesNotExist()
     }
 
     private fun showApp() {
+        val prefs = composeRule.activity.getSharedPreferences("deck-selection-transient-test", Context.MODE_PRIVATE)
+        prefs.edit().clear().putBoolean("notification_permission_requested", true).commit()
         composeRule.activity.runOnUiThread {
             composeRule.activity.setContent {
                 DictAnkiTheme {
                     DictAnkiApp(openRouterService = TestOpenRouterService(), persistSettings = false,
-                        ankiOperationsOverride = anki)
+                        preferencesOverride = prefs, ankiOperationsOverride = anki)
                 }
             }
         }
@@ -169,7 +218,11 @@ class DeckSelectionE2ETest {
 
     private fun generateDraft() {
         composeRule.onNodeWithText("Word or phrase").performTextReplacement("serendipity")
-        composeRule.onNodeWithTag("generate-card").performScrollTo().performClick()
+        composeRule.waitUntil(5_000) {
+            runCatching { composeRule.onNodeWithTag("generate-card").assertIsEnabled() }.isSuccess
+        }
+        composeRule.onNodeWithTag("generate-card").performClick()
+        reviewGeneratedDraft(composeRule)
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("card-editor-screen-list").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithText("Loading AnkiDroid decks…").fetchSemanticsNodes().isEmpty()

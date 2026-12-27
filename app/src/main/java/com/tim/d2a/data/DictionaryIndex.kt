@@ -178,30 +178,25 @@ internal class DictionaryIndex(file: File) {
     )
 
     @Synchronized
-    fun search(query: String, direction: LookupDirection? = null): List<DictionaryEntry> {
+    fun search(query: String, direction: LookupDirection? = null, cancellationSignal: android.os.CancellationSignal? = null): List<DictionaryEntry> {
         val directionCondition = if (direction == null) "" else " AND (d.lookup_direction IS NULL OR d.lookup_direction = '${direction.name}')"
         val normalized = query.lowercase(Locale.ROOT)
-        val exact = queryEntries("e.normalized_headword = ?" + directionCondition, arrayOf(normalized), "d.sort_order, e.ordinal")
+        cancellationSignal?.throwIfCanceled()
+        val exact = queryEntries("e.normalized_headword = ?" + directionCondition, arrayOf(normalized), "d.sort_order, e.ordinal",
+            cancellationSignal = cancellationSignal)
+        if (exact.isNotEmpty()) return exact
+        val folded = queryEntries("e.folded_headword = ?" + directionCondition,
+            arrayOf(foldHeadword(query)), "d.sort_order, e.ordinal", limit = 8, cancellationSignal = cancellationSignal)
+        if (folded.isNotEmpty()) return folded
         val prefix = queryEntries(
             "e.normalized_headword > ? AND e.normalized_headword < ? AND e.normalized_headword <> ?" + directionCondition,
             arrayOf(normalized, normalized + "\uDBFF\uDFFF", normalized),
-            "d.sort_order, e.ordinal",
-            limit = 4,
+            "e.normalized_headword, d.sort_order, e.ordinal", limit = 4, cancellationSignal = cancellationSignal,
         )
-        if (exact.isNotEmpty()) return exact + prefix
-
-        val folded = queryEntries("e.folded_headword = ?" + directionCondition,
-            arrayOf(foldHeadword(query)), "d.sort_order, e.ordinal", limit = 8)
-        if (folded.isNotEmpty() || prefix.isNotEmpty()) return (folded + prefix).distinct()
-
-        // Keep the existing infix-search behavior as a fallback for words with no exact or prefix hit.
+        if (prefix.isNotEmpty()) return prefix
         val escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return queryEntries(
-            "e.normalized_headword LIKE ? ESCAPE '\\'" + directionCondition,
-            arrayOf("%$escaped%"),
-            "d.sort_order, e.ordinal",
-            limit = 4,
-        )
+        return queryEntries("e.normalized_headword LIKE ? ESCAPE '\\'" + directionCondition,
+            arrayOf("%$escaped%"), "d.sort_order, e.ordinal", limit = 4, cancellationSignal = cancellationSignal)
     }
 
     private fun queryEntries(
@@ -209,23 +204,32 @@ internal class DictionaryIndex(file: File) {
         args: Array<String>,
         orderBy: String,
         limit: Int? = null,
+        resolveLinks: Boolean = true,
+        cancellationSignal: android.os.CancellationSignal? = null,
     ): List<DictionaryEntry> {
         val limitSql = limit?.let { " LIMIT $it" }.orEmpty()
-        val sql = """SELECT e.headword, e.part_of_speech, e.definition, e.example, d.name
+        val sql = """SELECT e.headword, e.part_of_speech, e.definition, e.example, d.name, e.uri
             FROM dictionary_entries e JOIN dictionaries d ON d.uri = e.uri
             WHERE $where ORDER BY $orderBy$limitSql""".trimIndent()
-        return database.rawQuery(sql, args).use { cursor ->
+        return database.rawQuery(sql, args, cancellationSignal).use { cursor ->
             buildList {
-                while (cursor.moveToNext()) add(
-                    DictionaryEntry(
+                while (cursor.moveToNext()) {
+                    cancellationSignal?.throwIfCanceled()
+                    val entry = DictionaryEntry(
                         headword = cursor.getString(0),
                         partOfSpeech = cursor.getString(1),
                         definition = cursor.getString(2),
                         example = cursor.getString(3),
                         source = cursor.getString(4),
-                    ),
-                )
-            }
+                    )
+                    val uri = cursor.getString(5)
+                    if (!resolveLinks) add(entry)
+                    else addAll(resolveDictionaryEntry(entry) { target ->
+                        queryEntries("e.uri = ? AND e.normalized_headword = ?",
+                            arrayOf(uri, target.lowercase(Locale.ROOT)), "e.ordinal", resolveLinks = false, cancellationSignal = cancellationSignal)
+                    })
+                }
+            }.distinct()
         }
     }
 }

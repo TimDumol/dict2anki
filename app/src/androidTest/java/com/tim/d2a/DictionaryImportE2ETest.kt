@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
@@ -48,12 +49,15 @@ class DictionaryImportE2ETest {
             Uri.parse("content://$FIXTURE_AUTHORITY/second.mdx"),
         )
         var nextFixture = 0
+        val prefs = appContext.getSharedPreferences("dictionary-import-ui-test", Context.MODE_PRIVATE)
+        prefs.edit().clear().putBoolean("notification_permission_requested", true).commit()
 
         composeRule.activity.runOnUiThread {
             composeRule.activity.setContent {
                 DictAnkiTheme {
                     DictAnkiApp(
                         persistSettings = false,
+                        preferencesOverride = prefs,
                         openRouterService = TestOpenRouterService(),
                         dictionaryOverride = dictionary,
                         dictionaryPickerOverride = { onResult -> onResult(fixtureUris.getOrNull(nextFixture++)) },
@@ -77,15 +81,15 @@ class DictionaryImportE2ETest {
 
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.onNodeWithText("Word or phrase").performTextReplacement("serendipity")
-        composeRule.onNodeWithText("Look up in 2 local dictionaries").performClick()
+        composeRule.onNodeWithText("Word or phrase").performImeAction()
         composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasText("Definition from the first dictionary."))
         composeRule.onNodeWithText("Definition from the first dictionary.").assertIsDisplayed()
+        composeRule.onNodeWithText("Full dictionary entry", substring = true).performClick()
         composeRule.onNodeWithTag("lookup-screen-list")
             .performScrollToNode(hasText("Definition from the second dictionary."))
         composeRule.onNodeWithText("Definition from the second dictionary.").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("generate-card"))
         composeRule.onNodeWithTag("generate-card").performClick()
+        reviewGeneratedDraft(composeRule)
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("card-editor-screen-list").fetchSemanticsNodes().isNotEmpty()
         }

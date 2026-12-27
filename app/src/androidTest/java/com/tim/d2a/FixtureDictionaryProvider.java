@@ -62,6 +62,8 @@ public final class FixtureDictionaryProvider extends ContentProvider {
             contents = new byte[] {1, 2, 3};
         } else if ("accented.mdx".equals(uri.getLastPathSegment())) {
             contents = ("árbol\tA tree.\ncafé\tCoffee.\nhablar\tTo speak.\ntener\tTo have.\n").getBytes(StandardCharsets.UTF_8);
+        } else if ("aliases.mdx".equals(uri.getLastPathSegment())) {
+            contents = ("trámite\tA procedure.\ntrámites\t@@@LINK=trámite\ntramites\t@@@LINK=trámites\nmissing\t@@@LINK=absent\nloop\t@@@LINK=cycle\ncycle\t@@@LINK=loop\n").getBytes(StandardCharsets.UTF_8);
         } else if ("senses.mdx".equals(uri.getLastPathSegment())) {
             contents = ("banco\tA financial institution.\nbanco\tA bench for sitting.\n").getBytes(StandardCharsets.UTF_8);
         } else if ("utf16le.mdx".equals(uri.getLastPathSegment())) {

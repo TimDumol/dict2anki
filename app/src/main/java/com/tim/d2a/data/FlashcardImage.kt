@@ -78,37 +78,24 @@ internal class FlashcardImageClient(
     private val baseUrl: String = "https://openrouter.ai/api/v1",
     private val requestOverride: ((String, String, JSONObject?) -> JSONObject)? = null,
 ) : FlashcardImageService {
-    private val modelMutex = Mutex()
-    private var cachedModels: List<ImageModel>? = null
-    private var cachedKey = ""
-    private var cachedAt = 0L
+    private class CatalogCache {
+        val mutex = Mutex()
+        var models: List<ImageModel>? = null
+        var key = ""
+        var at = 0L
+        var duration = 600_000L
+    }
+    private val cache = if (requestOverride == null && baseUrl == "https://openrouter.ai/api/v1") sharedCatalog else CatalogCache()
+    companion object { private val sharedCatalog = CatalogCache() }
 
-    private fun request(path: String, key: String, body: JSONObject? = null): JSONObject {
+    private suspend fun request(path: String, key: String, body: JSONObject? = null): JSONObject {
         requestOverride?.let { return it(path, key, body) }
-        val connection = openRouterConnection(baseUrl + path)
-        try {
-            connection.connectTimeout = 20_000
-            connection.readTimeout = if (body == null) 30_000 else 240_000
-            connection.setRequestProperty("Authorization", "Bearer ${key.trim()}")
-            connection.setRequestProperty("X-Title", "Dict·Anki")
-            if (body != null) {
-                connection.requestMethod = "POST"
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val response = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            val json = runCatching { JSONObject(response) }.getOrNull()
-            check(code in 200..299) { json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "OpenRouter image request failed ($code)." }
-            return json ?: error("OpenRouter returned an invalid image response.")
-        } finally { connection.disconnect() }
+        return OpenRouterNetwork.request(baseUrl + path, key, body, if (body == null) 30 else 240)
     }
 
-    override suspend fun models(key: String): List<ImageModel> = modelMutex.withLock {
+    override suspend fun models(key: String): List<ImageModel> = cache.mutex.withLock {
         val now = android.os.SystemClock.elapsedRealtime()
-        cachedModels?.takeIf { cachedKey == key && now - cachedAt < 600_000 }?.let { return@withLock it }
+        cache.models?.takeIf { cache.key == key && now - cache.at < cache.duration }?.let { return@withLock it }
         val loaded = withContext(Dispatchers.IO) {
             val rows = request("/images/models", key).getJSONArray("data")
             val semaphore = Semaphore(4)
@@ -119,7 +106,10 @@ internal class FlashcardImageClient(
                     val endpoints = semaphore.withPermit {
                         try { request("/images/models/$id/endpoints", key).optJSONArray("endpoints") }
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (_: Exception) { null }
+                        catch (failure: Exception) {
+                            if (failure is java.io.IOException || failure is OpenRouterHttpException || failure is GenerationDeferredException) throw failure
+                            null
+                        }
                     }
                     val options = (0 until (endpoints?.length() ?: 0)).map { endpointIndex ->
                         val endpoint = endpoints!!.getJSONObject(endpointIndex)
@@ -136,12 +126,11 @@ internal class FlashcardImageClient(
                 } }.awaitAll()
             }
         }
-        // Retry discovery next time when any endpoint's prices could not be loaded.
-        if (loaded.all { it.prices.isNotEmpty() }) {
-            cachedModels = loaded
-            cachedKey = key
-            cachedAt = now
-        }
+        // A short cache for incomplete pricing prevents repeated full discovery bursts.
+        cache.models = loaded
+        cache.key = key
+        cache.at = now
+        cache.duration = if (loaded.all { it.prices.isNotEmpty() }) 600_000 else 60_000
         loaded
     }
 

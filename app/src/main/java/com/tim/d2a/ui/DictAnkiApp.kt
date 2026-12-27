@@ -1,5 +1,9 @@
 package com.tim.d2a.ui
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.drop
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
@@ -41,7 +45,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import com.tim.d2a.TextCapture
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -49,11 +55,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Link
@@ -79,7 +87,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -99,19 +106,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -120,13 +126,17 @@ import androidx.security.crypto.MasterKey
 import java.io.File
 import com.tim.d2a.R
 import com.tim.d2a.data.AnkiDeck
-import com.tim.d2a.data.AnkiDestination
 import com.tim.d2a.data.AnkiDroidClient
 import com.tim.d2a.data.AnkiDroidOperations
 import com.tim.d2a.data.AnkiStudyNoteSpec
 import com.tim.d2a.data.StudyContext
 import com.tim.d2a.data.CardDraft
+import com.tim.d2a.data.CardGenerationRunner
+import com.tim.d2a.data.DraftSnapshot
 import com.tim.d2a.data.DraftStorage
+import com.tim.d2a.data.GenerationQueueStore
+import com.tim.d2a.data.SavedGenerationRequest
+import com.tim.d2a.data.GenerationStage
 import com.tim.d2a.data.DictionaryEntry
 import com.tim.d2a.data.DictionaryImportProgress
 import com.tim.d2a.data.DictionaryInfo
@@ -141,8 +151,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+private val processSessionId = java.util.UUID.randomUUID().toString()
 
 private enum class AppScreen { LOOKUP, CARD_EDITOR, SETTINGS }
 
@@ -174,18 +185,35 @@ fun DictAnkiApp(
                 val dictionary = dictionaryOverride ?: MdxDictionary(
                     context.contentResolver, File(context.filesDir, "dictionary-index.sqlite"),
                 )
+                var queueError: String? = null
+                var recoveryNotice: String? = null
+                val requests = if (persistSettings) try {
+                    val store = GenerationQueueStore(prefs)
+                    val stored = store.read()
+                    if (!com.tim.d2a.CardGenerationService.state.value.running) {
+                        if (stored.any { it.stage == GenerationStage.TEXT_READY }) {
+                            recoveryNotice = "Recovered your saved text draft. Review it whenever you’re ready; images can be added later."
+                        }
+                        store.recover { !com.tim.d2a.CardGenerationService.state.value.running }
+                    } else stored
+                } catch (error: Exception) {
+                    queueError = "Could not read saved phrases. Your drafts are still available. ${error.message.orEmpty()}"
+                    emptyList()
+                } else emptyList()
+                val drafts = if (persistSettings) GenerationQueueStore(prefs).readDrafts() else DraftSnapshot()
                 AppStartup(
                     prefs, dictionary, dictionary.info(), dictionary.importedInfos(),
                     if (persistSettings) prefs.getString(KEY_OPENROUTER, "").orEmpty() else "",
                     prefs.getString(KEY_MODEL, "google/gemini-2.5-flash-lite").orEmpty(),
                     prefs.getString(KEY_LANGUAGE, "English").orEmpty(),
-                    if (persistSettings) readDraftState(prefs, "draft").firstOrNull() else null,
-                    if (persistSettings) readDraftState(prefs, "saved_drafts").toSet() else emptySet(),
-                    if (persistSettings) readDraftState(prefs, "draft_archive") else emptyList(),
+                    drafts.current,
+                    drafts.exported,
+                    drafts.archived,
                     if (persistSettings) prefs.getString(KEY_ANKI_DECK, null) else null,
                     prefs.getString("image_model", "").orEmpty(),
                     prefs.getString("image_sort", "cost").orEmpty(),
                     prefs.getString("auto_generate_images", "true") != "false",
+                    requests, queueError, recoveryNotice,
                 )
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -230,6 +258,9 @@ private data class AppStartup(
     val imageModel: String,
     val imageSort: String,
     val autoGenerateImages: Boolean,
+    val generationRequests: List<SavedGenerationRequest>,
+    val queueError: String?,
+    val recoveryNotice: String?,
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -249,7 +280,8 @@ private fun LoadedDictAnkiApp(
     val scope = rememberCoroutineScope()
     val prefs = startup.prefs
     // Serialize blocking commits so an older snapshot cannot overwrite a newer one.
-    val persistenceMutex = remember { Mutex() }
+    val persistenceMutex = GenerationQueueStore.mutex
+    val generationStore = remember(prefs) { GenerationQueueStore(prefs) }
     val dictionary = startup.dictionary
     val anki = ankiOperationsOverride ?: remember { AnkiDroidClient(context) }
     val openRouter = openRouterService ?: remember { OpenRouterClient() }
@@ -259,58 +291,159 @@ private fun LoadedDictAnkiApp(
         mutableStateOf(AppScreen.LOOKUP)
     }
     var lookupDirection by rememberSaveable { mutableStateOf(LookupDirection.SPANISH_TO_ENGLISH) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var contextText by rememberSaveable { mutableStateOf("") }
+    val queryInput = rememberTextFieldState()
+    var query by queryInput
+    val contextInput = rememberTextFieldState()
+    var contextText by contextInput
     var contextExpanded by rememberSaveable { mutableStateOf(false) }
-    var lookup by remember { mutableStateOf(LookupResult("", emptyList(), "", startup.dictionaryInfo.name)) }
+    val lookupState = remember(dictionary, scope) { LookupState(dictionary, scope, startup.dictionaryInfo.name) }
+    var lookup by lookupState.result
+    androidx.compose.runtime.DisposableEffect(lookupState) {
+        onDispose { lookupState.cancel() }
+    }
     var dictionaryInfo by remember { mutableStateOf(startup.dictionaryInfo) }
     var importedDictionaries by remember { mutableStateOf(startup.importedDictionaries) }
     val importProgressState = remember { MutableStateFlow<DictionaryImportProgress?>(null) }
     val importProgress by importProgressState.collectAsState()
     var draft by rememberSaveable(saver = androidx.compose.runtime.saveable.Saver(
-        save = { state: androidx.compose.runtime.MutableState<CardDraft?> -> DraftStorage.encode(listOfNotNull(state.value)) },
-        restore = { mutableStateOf(DraftStorage.decode(it).firstOrNull()) },
+        save = { state: androidx.compose.runtime.MutableState<CardDraft?> -> org.json.JSONObject()
+            .put("process", processSessionId).put("cards", DraftStorage.encode(listOfNotNull(state.value))).toString() },
+        restore = { saved ->
+            // A surviving service may have saved a newer draft after Android captured Activity
+            // state. Across process death, durable storage wins over that older UI snapshot.
+            val restored = runCatching {
+                val snapshot = org.json.JSONObject(saved)
+                if (snapshot.getString("process") == processSessionId) DraftStorage.decode(snapshot.getString("cards")).firstOrNull()
+                else startup.draft
+            }.getOrDefault(startup.draft)
+            mutableStateOf(restored)
+        },
     )) { mutableStateOf(startup.draft?.takeUnless { it.copy(noteKey = "") in startup.savedDrafts }) }
     val generation by com.tim.d2a.CardGenerationService.state.collectAsState()
-    val isGenerating = generation.running
-    var handledGeneration by rememberSaveable { mutableStateOf(0L) }
-    var isSaving by remember { mutableStateOf(false) }
-    var cardStatus by remember { mutableStateOf<String?>(null) }
-    var savedDrafts by remember { mutableStateOf(startup.savedDrafts) }
-    var archivedDrafts by remember { mutableStateOf(startup.archivedDrafts.filterNot { it.copy(noteKey = "") in startup.savedDrafts }) }
+    val backgroundGeneration by com.tim.d2a.DeferredGenerationWorker.current.collectAsState()
+    val backgroundResult by com.tim.d2a.DeferredGenerationWorker.result.collectAsState()
+    val isGenerating = generation.running || backgroundGeneration != null
+    var readingKey by rememberSaveable { mutableStateOf(startup.draft?.noteKey.orEmpty()) }
+    var readingPhrase by rememberSaveable { mutableStateOf(startup.draft?.word.orEmpty()) }
+    var readingEncoded by rememberSaveable { mutableStateOf(DraftStorage.encode(listOfNotNull(startup.draft))) }
+    var readingReferences by rememberSaveable { mutableStateOf("[]") }
+    val readingCard = remember(readingEncoded) { DraftStorage.decode(readingEncoded).firstOrNull() }
+    LaunchedEffect(generation.result) {
+        generation.result?.draft?.takeIf { it.noteKey == readingKey }?.let {
+            readingEncoded = DraftStorage.encode(listOf(it))
+            generation.result?.lookup?.entries?.let { entries -> readingReferences = LookupReferences.encode(entries) }
+        }
+    }
+    var statusMessage by remember { mutableStateOf(startup.recoveryNotice) }
+    var editingRequestId by rememberSaveable { mutableStateOf<String?>(null) }
+    var keepCapturing by rememberSaveable { mutableStateOf(false) }
+    var queueLoadError by remember { mutableStateOf(startup.queueError) }
+    var queueReadAttempt by remember { mutableStateOf(0) }
+    var savedRequests by remember { mutableStateOf(startup.generationRequests) }
+    val isQueueing = generation.submitting > 0
+    val recoverableRequests = savedRequests.filter {
+        it.id != editingRequestId && it.id !in generation.scheduledSavedIds &&
+            it.stage in setOf(GenerationStage.WAITING, GenerationStage.FAILED, GenerationStage.INTERRUPTED)
+    }
+    var savingNewPhrase by remember { mutableStateOf(false) }
+    val queueRevision by GenerationQueueStore.changes.collectAsState()
+    LaunchedEffect(queueRevision, generation.running, queueReadAttempt) {
+        if (persistSettings) try {
+            savedRequests = if (generation.running) generationStore.read() else generationStore.recover { !com.tim.d2a.CardGenerationService.state.value.running }
+            queueLoadError = null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) { queueLoadError = "Could not read saved phrases. Your drafts are still available. ${error.message.orEmpty()}" }
+    }
+    var recentGenerationCards by remember { mutableStateOf(listOfNotNull(startup.draft) + startup.archivedDrafts) }
+    LaunchedEffect(queueRevision, generation.running) {
+        if (persistSettings) {
+            try {
+                val snapshot = generationStore.readDrafts()
+                recentGenerationCards = (listOfNotNull(snapshot.current) + snapshot.archived).distinctBy { it.noteKey }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { statusMessage = error.message ?: "Could not load recent words." }
+        }
+    }
+    var handledGeneration by remember { mutableStateOf(0L) }
+    val reviewState = remember(anki) { ReviewState(anki, startup.savedDrafts, startup.archivedDrafts) }
+    val isSaving = reviewState.isSaving
+    var cardStatus by reviewState.status
+    val savedDrafts = reviewState.exported
+    var archivedDrafts by reviewState.archive
     var showDrafts by remember { mutableStateOf(false) }
+    var editorVersion by rememberSaveable { mutableStateOf(0) }
     var captureHandled by rememberSaveable { mutableStateOf<String?>(null) }
     var persistenceError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(draft, savedDrafts, archivedDrafts, isGenerating) {
-        if (isGenerating || generation.result != null) return@LaunchedEffect
-        val currentDraft = listOfNotNull(draft?.takeUnless { it.copy(noteKey = "") in savedDrafts })
-        val currentSaved = savedDrafts.toList()
-        val currentArchive = archivedDrafts
+    LaunchedEffect(draft, savedDrafts, archivedDrafts, isGenerating, generation.result, backgroundResult) {
+        if (isGenerating || generation.result != null || backgroundResult != null) return@LaunchedEffect
+        val snapshot = DraftSnapshot(
+            draft?.takeUnless { it.copy(noteKey = "") in savedDrafts },
+            savedDrafts,
+            archivedDrafts,
+        )
         if (persistSettings) try {
-            persistenceMutex.withLock { withContext(Dispatchers.IO) {
-                check(prefs.edit()
-                    .putString("draft", DraftStorage.encode(currentDraft))
-                    .putString("saved_drafts", DraftStorage.encode(currentSaved))
-                    .putString("draft_archive", DraftStorage.encode(currentArchive)).commit()) {
-                    "Could not store drafts. Free device storage before closing the app."
-                }
-            } }
+            generationStore.saveDrafts(snapshot) {
+                val latest = com.tim.d2a.CardGenerationService.state.value
+                !latest.running && latest.result == null &&
+                    com.tim.d2a.DeferredGenerationWorker.current.value == null &&
+                    com.tim.d2a.DeferredGenerationWorker.result.value == null
+            }
             persistenceError = null
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) { persistenceError = error.message ?: "Could not store drafts." }
     }
-    fun wasAdded(card: CardDraft) = card.copy(noteKey = "") in savedDrafts
-    LaunchedEffect(generation) {
-        if (!generation.running && generation.id > handledGeneration) {
-            handledGeneration = generation.id
+    suspend fun refreshDraftArchive(): Boolean = try {
+        val stored = generationStore.readDrafts()
+        reviewState.includeExported(stored.exported)
+        archivedDrafts = stored.archived.filterNot { it.copy(noteKey = "") in savedDrafts }
+        true
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        persistenceError = error.message ?: "Could not read archived drafts."
+        false
+    }
+    fun wasAdded(card: CardDraft) = reviewState.wasAdded(card)
+    LaunchedEffect(backgroundGeneration, backgroundResult) {
+        val result = backgroundResult ?: return@LaunchedEffect
+        if (backgroundGeneration != null) return@LaunchedEffect
+        try {
+            val stored = generationStore.readDrafts()
+            reviewState.includeExported(stored.exported)
+            draft = stored.current?.takeUnless(::wasAdded)
+            archivedDrafts = stored.archived.filterNot(::wasAdded)
+            result.draft.takeIf { it.noteKey == readingKey }?.let {
+                readingEncoded = DraftStorage.encode(listOf(it))
+                readingReferences = LookupReferences.encode(result.lookup.entries)
+            }
+            statusMessage = "Card ready: ${result.draft.word}."
+            com.tim.d2a.DeferredGenerationWorker.acknowledge(result)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) { persistenceError = error.message ?: "Could not load background results." }
+    }
+    LaunchedEffect(generation.id, generation.result, generation.running) {
+        if (generation.running) return@LaunchedEffect
+        if (persistSettings && generation.id > 0) {
+            if (!refreshDraftArchive()) return@LaunchedEffect
+            if (draft?.let(::wasAdded) == true) draft = null
+        }
+        if (generation.id > handledGeneration) {
             generation.result?.let { result ->
                 result.previousDraft?.let { archivedDrafts = (archivedDrafts + it).distinctBy { card -> card.noteKey } }
-                draft = result.draft
-                lookup = result.lookup
+                if (persistSettings && !refreshDraftArchive()) return@LaunchedEffect
+                handledGeneration = generation.id
+                val sameCard = draft?.noteKey == result.draft.noteKey
+                draft = result.draft.takeUnless(::wasAdded)
+                if (!sameCard) editorVersion++
+                if (!keepCapturing) lookup = result.lookup
                 cardStatus = result.message
-                screen = AppScreen.CARD_EDITOR
-                com.tim.d2a.CardGenerationService.state.value = generation.copy(result = null)
+                if (keepCapturing) statusMessage = "Card ready: ${result.draft.word}. Continue adding phrases or review your drafts when the queue finishes."
+                if (!keepCapturing) screen = AppScreen.CARD_EDITOR
+                com.tim.d2a.CardGenerationService.acknowledgeResult(generation)
             }
+        } else if (!generation.running && generation.result != null) {
+            // The service can publish its last result again when it stops.
+            com.tim.d2a.CardGenerationService.acknowledgeResult(generation)
         }
     }
     LaunchedEffect(reviewRequest) {
@@ -322,10 +455,12 @@ private fun LoadedDictAnkiApp(
                 currentGen.result?.let { result ->
                     handledGeneration = currentGen.id
                     result.previousDraft?.let { archivedDrafts = (archivedDrafts + it).distinctBy { card -> card.noteKey } }
-                    draft = result.draft
-                    lookup = result.lookup
+                    if (persistSettings && !refreshDraftArchive()) return@LaunchedEffect
+                    draft = result.draft.takeUnless(::wasAdded)
+                    editorVersion++
+                    if (!keepCapturing) lookup = result.lookup
                     cardStatus = result.message
-                    com.tim.d2a.CardGenerationService.state.value = currentGen.copy(result = null)
+                    com.tim.d2a.CardGenerationService.acknowledgeResult(currentGen)
                 }
                 if (draft != null) screen = AppScreen.CARD_EDITOR
                 else screen = AppScreen.LOOKUP
@@ -369,23 +504,27 @@ private fun LoadedDictAnkiApp(
             loadingDecks = false
         }
     }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
-    var apiKey by rememberSaveable { mutableStateOf(startup.apiKey) }
+    val apiKeyInput = rememberTextFieldState(startup.apiKey)
+    val apiKey by apiKeyInput
     var model by rememberSaveable { mutableStateOf(startup.model) }
     var imageModel by rememberSaveable { mutableStateOf(startup.imageModel) }
     var imageSort by rememberSaveable { mutableStateOf(startup.imageSort) }
     var autoGenerateImages by rememberSaveable { mutableStateOf(startup.autoGenerateImages) }
-    var targetLanguage by rememberSaveable { mutableStateOf(startup.targetLanguage) }
-    var validatedApiKey by remember { mutableStateOf<String?>(null) }
-    val aiConnected = apiKey.isNotBlank() && validatedApiKey == apiKey && model.isNotBlank()
+    val languageInput = rememberTextFieldState(startup.targetLanguage)
+    val targetLanguage by languageInput
+    val aiConnection = remember(openRouter) { AiConnectionState(openRouter, startup.apiKey) }
+    val checkingSavedKey = aiConnection.checking
+    val aiConnected = aiConnection.isConnected(apiKey, model)
 
     LaunchedEffect(openRouter) {
-        val savedKey = apiKey
-        if (savedKey.isNotBlank()) {
-            runCatching { openRouter.validateApiKey(savedKey) }
-                .onSuccess { if (apiKey == savedKey) validatedApiKey = savedKey }
-                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; statusMessage = it.message ?: "Could not connect to OpenRouter." }
-        }
+        aiConnection.checkSavedKey(apiKey, currentKey = { apiKey }) { statusMessage = it }
+    }
+
+    LaunchedEffect(aiConnected) {
+        if (aiConnected && persistSettings) try {
+            generationStore.connectionRestored()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (error: Exception) { statusMessage = error.message ?: "Could not save connection state." }
     }
 
     fun saveSetting(key: String, value: String) {
@@ -396,6 +535,18 @@ private fun LoadedDictAnkiApp(
                 } }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { persistenceError = error.message ?: "Could not store settings." }
+        }
+    }
+
+    LaunchedEffect(apiKeyInput) {
+        snapshotFlow { apiKeyInput.text.toString() }.drop(1).collect {
+            aiConnection.clear()
+            saveSetting(KEY_OPENROUTER, it)
+        }
+    }
+    LaunchedEffect(languageInput) {
+        snapshotFlow { languageInput.text.toString() }.drop(1).collect {
+            saveSetting(KEY_LANGUAGE, it.ifBlank { "English" })
         }
     }
 
@@ -537,133 +688,152 @@ private fun LoadedDictAnkiApp(
         statusMessage = if (granted) "AnkiDroid access granted" else "AnkiDroid access is still needed to add cards"
     }
 
-    var lookupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun lookupWord() {
-        val requestedQuery = query
-        val requestedContext = contextText
-        val requestedDirection = lookupDirection
-        lookupJob?.cancel()
         statusMessage = null
-        lookupJob = scope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    dictionary.lookup(requestedQuery, requestedContext, requestedDirection)
+        lookupState.search(
+            LookupInput(query, contextText, lookupDirection),
+            currentInput = { LookupInput(query, contextText, lookupDirection) },
+            onError = { statusMessage = it },
+        )
+    }
+
+    LaunchedEffect(queryInput) {
+        var previous = query
+        snapshotFlow { queryInput.text.toString() }.collect { text ->
+            if (previous != text) {
+                if (previous.isBlank() && text.isNotBlank() && readingPhrase != text) {
+                    readingKey = ""; readingEncoded = "[]"; readingPhrase = ""
                 }
-                if (query == requestedQuery && contextText == requestedContext && lookupDirection == requestedDirection) {
-                    lookup = result
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (error: Exception) { statusMessage = error.message ?: "Lookup failed. Try again." }
+                lookup = lookup.copy(query = "", entries = emptyList())
+                previous = text
+            }
         }
+    }
+    LaunchedEffect(query, contextText, lookupDirection) {
+        lookupState.cancel()
+        if (query.isBlank()) return@LaunchedEffect
+        delay(100)
+        lookupWord()
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) statusMessage = "Generation continues. Enable notifications in Android Settings for completion alerts."
     }
-    LaunchedEffect(generation.error) { generation.error?.let { statusMessage = it } }
+    LaunchedEffect(isGenerating, keepCapturing) {
+        // Hand off work while Lookup is still in the foreground, before opening the permission dialog.
+        if (isGenerating && keepCapturing && android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("notification_permission_requested", false)) {
+            prefs.edit().putBoolean("notification_permission_requested", true).apply()
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(generation.error) { generation.error?.let { statusMessage = it; cardStatus = it } }
 
-    fun generateCard(entry: DictionaryEntry? = null) {
-        if (!aiConnected) {
-            statusMessage = "Connect AI in Settings to generate a card. Local lookup works offline."
-            screen = AppScreen.SETTINGS
-        } else if (query.length > 200 || contextText.length > 12_000) {
-            statusMessage = "Use a word or phrase up to 200 characters and a surrounding passage up to 12,000 characters."
-        } else if (!isGenerating && query.isNotBlank()) {
-            val requestedQuery = query
-            val requestedContext = contextText
-            val requestedDirection = lookupDirection
+    fun enqueueCard(request: SavedGenerationRequest, fresh: Boolean, retry: Boolean = false, replacesId: String? = null) {
+            val requestedQuery = request.query
+            val requestedContext = request.context
+            val requestedReferences = (listOfNotNull(request.entry) + lookup.entries).distinct()
             val requestedKey = apiKey
-            val requestedModel = model
-            val requestedImageModel = imageModel
-            val requestedAutoImages = autoGenerateImages
-            val requestedLanguage = targetLanguage.ifBlank { "English" }
+            val requestedCapture = captureHandled
             val appContext = context.applicationContext
-            val taskDictionary = dictionary
-            val taskRouter = openRouter
-            val taskImages = imageService
-            val taskPrefs = prefs
-            val shouldPersist = persistSettings
-            val previousDraft = draft?.takeUnless(::wasAdded)
-            val previousArchive = archivedDrafts
-            val task: suspend () -> com.tim.d2a.GenerationResult = {
-                    val currentLookup = withContext(Dispatchers.IO) {
-                        taskDictionary.lookup(requestedQuery, requestedContext, requestedDirection)
-                    }
-                    val selected = entry?.takeIf { it in currentLookup.entries }
-                        ?: currentLookup.entries.firstOrNull { it.headword.equals(currentLookup.query, true) }
-                    val references = (if (entry == null) currentLookup.entries else currentLookup.entries.filter { it.source == entry.source }).take(12).map { it.copy(definition = it.definition.take(2000), example = it.example.take(1000)) }
-                    val ai = taskRouter.generateCard(
-                        apiKey = requestedKey, model = requestedModel,
-                        targetLanguage = requestedLanguage, lookupDirection = requestedDirection,
-                        query = currentLookup.query, context = requestedContext.trim(),
-                        dictionaryEntry = selected?.copy(definition = selected.definition.take(2000), example = selected.example.take(1000)),
-                        additionalDictionaryEntries = references.filterNot { it.headword == selected?.headword && it.source == selected?.source },
-                    )
-                    val generatedDraft = CardDraft(
-                        word = ai.spanishWord, context = ai.spanishContext,
-                        meaning = ai.meaning, translation = ai.translation,
-                        explanation = ai.explanation,
-                        definitions = ai.dictionaryNotes,
-                        tags = ai.tags.joinToString(", "), productionPrompt = ai.productionPrompt,
-                        productionAnswer = ai.productionAnswer, includeProduction = true,
-                        productionContext = ai.productionContext,
-                        productionTranslation = ai.productionTranslation,
-                        recognitionAlternatives = ai.recognitionAlternatives,
-                        productionAlternatives = ai.productionAlternatives,
-                        imagePrompt = ai.imagePrompt,
-                    )
-                    var resultDraft = generatedDraft
-                    var resultStatus: String? = null
-                    suspend fun persistGeneratedDraft() {
-                        if (shouldPersist) persistenceMutex.withLock { withContext(Dispatchers.IO) {
-                            val archive = (previousArchive + listOfNotNull(previousDraft)).distinctBy { it.noteKey }
-                            check(taskPrefs.edit().putString("draft", DraftStorage.encode(listOf(resultDraft)))
-                                .putString("draft_archive", DraftStorage.encode(archive)).commit()) { "Could not store generated draft." }
-                        } }
-                    }
-                    persistGeneratedDraft()
-                    if (com.tim.d2a.CardGenerationService.state.value.running) {
-                        com.tim.d2a.CardGenerationService.state.value = com.tim.d2a.CardGenerationService.state.value.copy(
-                            result = com.tim.d2a.GenerationResult(resultDraft, currentLookup, "Text ready; image generation was interrupted.", previousDraft))
-                    }
-                    if (requestedAutoImages) {
-                        if (requestedImageModel.isBlank()) {
-                            resultStatus = "Choose an image model under Memory image to enable automatic images for future cards."
-                        } else {
+            val runner = CardGenerationRunner(appContext, dictionary, openRouter, imageService)
+            val fallbackDraft = draft?.takeUnless(::wasAdded)
+            val submissionStopVersion = com.tim.d2a.CardGenerationService.state.value.stopVersion
+            com.tim.d2a.CardGenerationService.submissionStarted()
+            keepCapturing = true
+            if (fresh) savingNewPhrase = true
+            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                try {
+                    // Commit + hand-off must finish together even across Activity recreation.
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) {
+                        if (persistSettings) {
+                            if (fresh) generationStore.add(request.copy(autoResume = true), replacesId)
+                            else if (retry) generationStore.retry(request.id)
+                            generationStore.enableAutoResume(request.id)
+                            val queuedRequest = generationStore.read().first { it.id == request.id }
+                            com.tim.d2a.DeferredGenerationWorker.schedule(appContext, queuedRequest)
                             try {
-                                val selectedImageModel = taskImages.models(requestedKey).firstOrNull { it.id == requestedImageModel }
-                                    ?: error("Saved image model is unavailable. Choose another under Memory image.")
-                                val image = taskImages.generate(appContext, requestedKey, selectedImageModel,
-                                    com.tim.d2a.data.FlashcardImagePrompt.build(generatedDraft))
-                                resultDraft = generatedDraft.copy(imageFilename = image.filename)
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (failure: Exception) {
-                                resultStatus = "Card ready. Image generation failed: ${failure.message ?: "Try again under Memory image."}"
+                                if (aiConnection.isConnected(requestedKey, request.model) && queuedRequest.notBefore <= System.currentTimeMillis()) {
+                                    com.tim.d2a.CardGenerationService.startSaved(appContext, queuedRequest, generationStore, submissionStopVersion, runner, requestedKey)
+                                    statusMessage = "Queued: $requestedQuery. Your phrase is saved; enter the next one."
+                                } else {
+                                    statusMessage = "Saved: $requestedQuery. Waiting to resume automatically; enter the next phrase."
+                                }
+                            } catch (error: Exception) {
+                                statusMessage = "Phrase saved. ${error.message ?: "Resume it from the saved queue."}"
+                            }
+                        } else {
+                            com.tim.d2a.CardGenerationService.startTransient(appContext, request, runner, requestedKey, fallbackDraft)
+                            statusMessage = "Queued: $requestedQuery. Enter the next phrase."
+                        }
+                        if (fresh) {
+                            readingKey = request.draftKey
+                            readingPhrase = request.query
+                            readingEncoded = "[]"
+                            readingReferences = LookupReferences.encode(requestedReferences)
+                        }
+                        if (fresh && captureHandled == requestedCapture && editingRequestId == replacesId) {
+                            editingRequestId = null
+                            if (query == requestedQuery && contextText == requestedContext && lookupDirection == request.direction) {
+                                query = ""
+                                contextText = ""
+                                contextExpanded = false
+                                lookup = LookupResult("", emptyList(), "", dictionaryInfo.name)
                             }
                         }
                     }
+                } catch (error: Exception) {
+                    statusMessage = error.message ?: "Could not save your phrase. It is still in the input field."
+                } finally {
+                    if (fresh) savingNewPhrase = false
+                    com.tim.d2a.CardGenerationService.submissionFinished()
+                }
+            }
+    }
 
-                persistGeneratedDraft()
-                com.tim.d2a.GenerationResult(resultDraft, currentLookup, resultStatus, previousDraft)
+    fun generateCard() {
+        when {
+            savingNewPhrase -> statusMessage = "Saving your phrase. Please wait."
+            generation.cancelling -> statusMessage = "The queue is stopping. Try again when cancellation finishes."
+            query.isBlank() -> statusMessage = "Enter a word or phrase before generating a card."
+            apiKey.isBlank() || model.isBlank() -> {
+                statusMessage = "Add an AI key and choose a model in Settings before queueing cards."
+                screen = AppScreen.SETTINGS
             }
-            if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
-                !prefs.getBoolean("notification_permission_requested", false)) {
-                prefs.edit().putBoolean("notification_permission_requested", true).apply()
-                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            }
-            try {
-                com.tim.d2a.CardGenerationService.start(appContext, task)
-            } catch (error: Exception) {
-                statusMessage = error.message ?: "Could not start generation. Try again with the app open."
+            query.length > 200 || contextText.length > 12_000 ->
+                statusMessage = "Use a word or phrase up to 200 characters and a surrounding passage up to 12,000 characters."
+            query.isNotBlank() -> {
+                val savedEntry = savedRequests.firstOrNull {
+                    it.id == editingRequestId && it.query == query && it.direction == lookupDirection
+                }?.entry
+                enqueueCard(SavedGenerationRequest(query, contextText, lookupDirection, model,
+                    targetLanguage.ifBlank { "English" }, imageModel, autoGenerateImages, savedEntry ?: lookup.entries.firstOrNull { it.headword.equals(query.trim(), true) }),
+                    fresh = true, replacesId = editingRequestId)
             }
         }
     }
 
+    fun resumeRequest(request: SavedGenerationRequest) {
+        val latest = com.tim.d2a.CardGenerationService.state.value
+        if (latest.cancelling || request.id in latest.scheduledSavedIds) return
+        enqueueCard(request, fresh = false, retry = request.stage != GenerationStage.WAITING)
+    }
+
+    // Reconcile durable intent after a process restart or a crash between commit and scheduling.
+    LaunchedEffect(savedRequests, generation.scheduledSavedIds) {
+        savedRequests.filter { it.autoResume && it.stage == GenerationStage.WAITING &&
+            it.id !in generation.scheduledSavedIds && it.id != editingRequestId }.forEach {
+            com.tim.d2a.DeferredGenerationWorker.schedule(context.applicationContext, it)
+        }
+    }
+
     var captureGenerationPending by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(capture?.id, aiConnected, isGenerating) {
-        if (capture != null && capture.id != captureHandled && (apiKey.isBlank() || aiConnected)) {
+    LaunchedEffect(capture?.id, aiConnected, checkingSavedKey, savingNewPhrase, generation.cancelling) {
+        if (capture != null && capture.id != captureHandled) {
             val text = capture.text
+            editingRequestId = null
+            showDrafts = false
             if (!capture.shared && text.length <= 100 && text.split(Regex("\\s+")).size <= 8) {
                 query = text
                 contextText = ""
@@ -678,17 +848,93 @@ private fun LoadedDictAnkiApp(
             captureGenerationPending = query.isNotBlank()
             if (captureGenerationPending && !aiConnected) generateCard()
         }
-        if (captureGenerationPending && aiConnected && !isGenerating) {
+        if (captureGenerationPending && aiConnected && !savingNewPhrase && !generation.cancelling) {
             captureGenerationPending = false
-            generateCard()
+            if (query == capture?.text && contextText.isBlank()) {
+                screen = AppScreen.LOOKUP
+                generateCard()
+            }
         }
     }
     fun navigateBack() {
-        if (capture != null) onExitCapture() else screen = AppScreen.LOOKUP
+        if (capture != null && screen != AppScreen.SETTINGS) onExitCapture() else screen = AppScreen.LOOKUP
     }
 
     BackHandler(enabled = capture != null || screen != AppScreen.LOOKUP) {
         navigateBack()
+    }
+
+    val reviewableDrafts = archivedDrafts.filterNot(::wasAdded)
+    val firstDraft = reviewableDrafts.firstOrNull() ?: draft
+    val canReview = !isGenerating && !isQueueing && !isSaving && generation.result == null
+
+    fun clearReading() {
+        readingKey = ""; readingPhrase = ""; readingEncoded = "[]"; readingReferences = "[]"
+        query = ""; contextText = ""
+        lookup = LookupResult("", emptyList(), "", dictionaryInfo.name)
+    }
+
+    fun advanceReading(completedKey: String) {
+        clearReading()
+        val next = (recentGenerationCards + listOfNotNull(draft) + archivedDrafts)
+            .firstOrNull { it.noteKey != completedKey && !wasAdded(it) &&
+                    savedRequests.none { request -> request.draftKey == it.noteKey && request.addToDeck != null } }
+        if (next != null) {
+            readingKey = next.noteKey; readingPhrase = next.word
+            readingEncoded = DraftStorage.encode(listOf(next))
+        } else {
+            savedRequests.firstOrNull { it.draftKey != completedKey && it.addToDeck == null }?.let {
+                readingKey = it.draftKey; readingPhrase = it.query
+            }
+        }
+    }
+
+    LaunchedEffect(savedDrafts) {
+        if (readingCard?.let(::wasAdded) == true) advanceReading(readingKey)
+    }
+
+    fun editDraft(card: CardDraft): CardDraft {
+        val previousKey = draft?.noteKey
+        val edited = card.copy(noteKey = java.util.UUID.randomUUID().toString())
+        if (readingKey == previousKey) {
+            readingKey = edited.noteKey; readingPhrase = edited.word
+            readingEncoded = DraftStorage.encode(listOf(edited))
+        }
+        recentGenerationCards = recentGenerationCards.map { if (it.noteKey == previousKey) edited else it }
+        draft = edited
+        cardStatus = null
+        return edited
+    }
+
+    fun queueImage(card: CardDraft, selected: com.tim.d2a.data.ImageModel, prompt: String) {
+        val text = card.copy(noteKey = card.noteKey.ifBlank { java.util.UUID.randomUUID().toString() })
+        val request = SavedGenerationRequest(text.word, text.context, lookupDirection, model,
+            targetLanguage, selected.id, true, draftKey = text.noteKey, autoResume = true,
+            imageOnly = true, imagePrompt = prompt)
+        savingNewPhrase = true
+        scope.launch {
+            try {
+                if (persistSettings) generationStore.addImage(request, text)
+                draft = text
+                cardStatus = "Image queued. It will resume automatically when connected."
+                enqueueCard(request, fresh = false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) { cardStatus = error.message ?: "Could not save the image request." }
+            finally { savingNewPhrase = false }
+        }
+    }
+
+    fun openDraft(card: CardDraft) {
+        val previous = draft
+        archivedDrafts = archivedDrafts.filterNot { it.noteKey == card.noteKey }
+        if (previous != null && previous.noteKey != card.noteKey && !wasAdded(previous)) {
+            archivedDrafts = archivedDrafts + previous
+        }
+        draft = card
+        cardStatus = null
+        editorVersion++
+        keepCapturing = false
+        screen = AppScreen.CARD_EDITOR
     }
 
     if (showDrafts) AlertDialog(
@@ -697,15 +943,13 @@ private fun LoadedDictAnkiApp(
         text = { LazyColumn { itemsIndexed(archivedDrafts) { index, card ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = {
-                    val previous = draft
-                    archivedDrafts = archivedDrafts.filterIndexed { i, _ -> i != index }
-                    if (previous != null && !wasAdded(previous)) archivedDrafts = archivedDrafts + previous
-                    draft = card
-                    cardStatus = null
+                    if (canReview) openDraft(card)
                     showDrafts = false
-                    screen = AppScreen.CARD_EDITOR
-                }, modifier = Modifier.weight(1f)) { Text(card.word) }
-                IconButton(onClick = { archivedDrafts = archivedDrafts.filterIndexed { i, _ -> i != index } }) { Icon(Icons.Default.Delete, "Delete draft") }
+                }, enabled = canReview, modifier = Modifier.weight(1f)) { Text(card.word) }
+                IconButton(
+                    enabled = canReview,
+                    onClick = { archivedDrafts = archivedDrafts.filterIndexed { i, _ -> i != index } },
+                ) { Icon(Icons.Default.Delete, "Delete draft") }
             }
         } } },
         confirmButton = { TextButton(onClick = { showDrafts = false }) { Text("Close") } },
@@ -715,7 +959,9 @@ private fun LoadedDictAnkiApp(
         contentWindowInsets = WindowInsets.safeDrawing,
     ) { padding ->
         AnimatedContent(
-            targetState = screen,
+            // A restored Review route may outlive its draft. Render the real Lookup route,
+            // including its actions, rather than a second form with placeholder callbacks.
+            targetState = if (screen == AppScreen.CARD_EDITOR && draft == null) AppScreen.LOOKUP else screen,
             // Scaffold already reserves safe drawing space, including the IME.
             // Mark it consumed so child imePadding does not reserve it again.
             modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
@@ -726,104 +972,228 @@ private fun LoadedDictAnkiApp(
                 AppScreen.LOOKUP -> LookupScreen(
                     lookupDirection = lookupDirection,
                     onDirectionChange = { lookupDirection = it; lookup = lookup.copy(query = "", entries = emptyList()); statusMessage = null },
-                    query = query,
-                    onQueryChange = { query = it; lookup = lookup.copy(query = "", entries = emptyList()) },
-                    contextText = contextText,
-                    onContextChange = { contextText = it },
+                    queryInput = queryInput,
+                    contextInput = contextInput,
                     contextExpanded = contextExpanded,
                     onContextExpandedChange = { contextExpanded = it },
                     dictionaryInfo = dictionaryInfo,
                     result = lookup,
+                    pendingPhrases = savedRequests.filter { it.id in generation.scheduledSavedIds || it.id == backgroundGeneration?.id },
+                    pendingText = readingCard,
+                    referenceEntries = remember(readingReferences) { LookupReferences.decode(readingReferences) },
+                    recentCards = (listOfNotNull(draft) + archivedDrafts + recentGenerationCards + savedDrafts.map { card ->
+                        card.copy(noteKey = "added:" + java.util.UUID.nameUUIDFromBytes(
+                            DraftStorage.encode(listOf(card)).toByteArray(Charsets.UTF_8)))
+                    }).distinctBy { it.copy(noteKey = "") },
+                    wasCardAdded = ::wasAdded,
+                    onSelectCard = { card ->
+                        clearReading()
+                        readingKey = card.noteKey; readingPhrase = card.word
+                        readingReferences = "[]"
+                        readingEncoded = DraftStorage.encode(listOf(card))
+                        scope.launch {
+                            try {
+                                val found = withContext(Dispatchers.IO) { dictionary.lookup(card.word) }
+                                if (readingKey == card.noteKey) readingReferences = LookupReferences.encode(found.entries)
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (error: Exception) { statusMessage = error.message ?: "Could not load dictionary references." }
+                        }
+                    },
+                    readingKey = readingKey,
+                    readingPhrase = readingPhrase,
+                    readingAdded = readingCard?.let(::wasAdded) == true,
+                    onNextWord = { clearReading() },
+                    onSelectPhrase = { request ->
+                        clearReading()
+                        readingKey = request.draftKey; readingPhrase = request.query
+                        readingReferences = LookupReferences.encode(
+                            generation.result?.takeIf { it.draft.noteKey == request.draftKey }?.lookup?.entries
+                                ?: listOfNotNull(request.entry))
+                        val card = generation.result?.draft?.takeIf { it.noteKey == request.draftKey }
+                            ?: (listOfNotNull(draft) + archivedDrafts).firstOrNull { it.noteKey == request.draftKey }
+                        readingEncoded = DraftStorage.encode(listOfNotNull(card))
+                    },
+                    onOpenReading = ::openDraft,
+                    isAdding = isSaving,
+                    onAddReading = { readingCard?.let { card ->
+                        val deck = selectedDeck
+                        if (deck == null) statusMessage = "Choose an AnkiDroid deck in Settings first."
+                        else scope.launch {
+                            reviewState.export(deck, card) {
+                                if (draft?.noteKey == card.noteKey) draft = null
+                                advanceReading(card.noteKey)
+                                statusMessage = "Added ${card.word} to ${deck.name}"
+                            }
+                            cardStatus?.let { statusMessage = it }
+                        }
+                    } },
+                    onRejectReading = { readingCard?.let { card -> scope.launch {
+                        try {
+                            generationStore.discardDraft(card.noteKey)
+                            recentGenerationCards = recentGenerationCards.filterNot { it.noteKey == card.noteKey }
+                            if (draft?.noteKey == card.noteKey) draft = null
+                            archivedDrafts = archivedDrafts.filterNot { it.noteKey == card.noteKey }
+                            readingKey = ""; readingEncoded = "[]"; readingPhrase = ""
+                        } catch (error: Exception) { statusMessage = error.message }
+                    } } },
+                    onPhraseDecision = { request, add -> scope.launch {
+                        try {
+                            if (add && selectedDeckId == null) {
+                                statusMessage = "Choose an AnkiDroid deck in Settings first."
+                            } else {
+                                generationStore.chooseDeck(request.id, if (add) selectedDeckId?.toLongOrNull() else null)
+                                if (add && readingKey == request.draftKey) {
+                                    advanceReading(request.draftKey)
+                                    statusMessage = "${request.query} will be added to Anki when ready."
+                                }
+                            }
+                        } catch (error: Exception) { statusMessage = error.message }
+                    } },
+                    onRejectPhrase = { request -> scope.launch {
+                        try {
+                            generationStore.reject(request.id)
+                            com.tim.d2a.CardGenerationService.reject(context, request.id)
+                            com.tim.d2a.DeferredGenerationWorker.cancel(context, request.id)
+                            if (draft?.noteKey == request.draftKey) draft = null
+                            archivedDrafts = archivedDrafts.filterNot { it.noteKey == request.draftKey }
+                            if (readingKey == request.draftKey) { readingKey = ""; readingEncoded = "[]"; readingPhrase = "" }
+                        } catch (error: Exception) { statusMessage = error.message }
+                    } },
                     isGenerating = isGenerating,
+                    isQueueing = savingNewPhrase || generation.cancelling,
+                    recoveryEnabled = !isQueueing && !generation.cancelling,
+                    canReview = canReview,
+                    isConnecting = checkingSavedKey,
+                    editingSavedPhrase = editingRequestId != null,
+                    onCancelEditing = {
+                        editingRequestId = null
+                        query = ""
+                        contextText = ""
+                        lookup = LookupResult("", emptyList(), "", dictionaryInfo.name)
+                        statusMessage = "Your original phrase is still saved."
+                    },
+                    queueError = queueLoadError,
+                    onRetryQueue = { queueReadAttempt++ },
+                    savedRequests = recoverableRequests,
+                    onResumeRequest = ::resumeRequest,
+                    onResumeWaiting = { recoverableRequests.filter { it.stage == GenerationStage.WAITING }.forEach(::resumeRequest) },
+                    onDiscardRequest = { request -> scope.launch {
+                        try {
+                            generationStore.discard(request.id)
+                            com.tim.d2a.DeferredGenerationWorker.cancel(context, request.id)
+                        }
+                        catch (error: Exception) { statusMessage = error.message ?: "Could not discard this phrase." }
+                    } },
+                    onEditRequest = { request ->
+                        if (request.imageOnly) scope.launch {
+                            try {
+                                generationStore.discard(request.id)
+                                com.tim.d2a.DeferredGenerationWorker.cancel(context, request.id)
+                                generationStore.draftFor(request.draftKey)?.let(::openDraft)
+                                cardStatus = "Choose an image model or visual direction, then generate again."
+                            } catch (error: Exception) { statusMessage = error.message }
+                        } else {
+                            editingRequestId = request.id
+                            query = request.query; contextText = request.context; lookupDirection = request.direction
+                            lookup = LookupResult("", emptyList(), "", dictionaryInfo.name)
+                            contextExpanded = request.context.isNotBlank()
+                            statusMessage = "Editing your saved phrase. Submit to replace it, or cancel to keep the original."
+                        }
+                    },
+                    queueSummary = if (isGenerating) "Generating ${backgroundGeneration?.query ?: generation.activePhrase.ifBlank { "card" }} · ${generation.queued.size} waiting" else null,
                     statusMessage = persistenceError ?: statusMessage,
                     onSettings = { screen = AppScreen.SETTINGS },
-                    draftWord = draft?.takeUnless(::wasAdded)?.word,
-                    draftAdded = draft?.let(::wasAdded) == true,
-                    onResumeDraft = { screen = AppScreen.CARD_EDITOR },
+                    draftWord = firstDraft?.word,
+                    onResumeDraft = { if (canReview) firstDraft?.let(::openDraft) },
                     onLookup = ::lookupWord,
                     aiConnected = aiConnected,
                     onDrafts = { showDrafts = true },
                     draftCount = archivedDrafts.size,
-                    onCancelGeneration = { com.tim.d2a.CardGenerationService.cancel(context); statusMessage = "Generation cancelled. Your previous draft is preserved." },
-                    onGenerate = { generateCard(it) },
+                    onCancelGeneration = {
+                        com.tim.d2a.CardGenerationService.cancel(context)
+                        scope.launch {
+                            generationStore.cancelWaiting()
+                            com.tim.d2a.DeferredGenerationWorker.cancel(context)
+                        }
+                    },
+                    onGenerate = ::generateCard,
                     autoGenerateImages = autoGenerateImages,
                     onAutoGenerateImages = { autoGenerateImages = it; saveSetting("auto_generate_images", it.toString()) },
                 )
 
                 AppScreen.CARD_EDITOR -> draft?.let { current ->
-                    CardEditorScreen(
-                        draft = current,
-                        imageService = imageService,
-                        apiKey = apiKey, imageModel = imageModel, imageSort = imageSort,
-                        onImageModel = { imageModel = it; saveSetting("image_model", it) },
-                        onImageSort = { imageSort = it; saveSetting("image_sort", it) },
-                        isSaving = isSaving,
-                        alreadyAdded = wasAdded(current),
-                        decks = decks,
-                        selectedDeck = selectedDeck,
-                        missingDeck = selectedDeckId != null && selectedDeck == null,
-                        loadingDecks = loadingDecks,
-                        deckError = deckError,
-                        onSelectDeck = selectDeck,
-                        onRefreshDecks = { deckRefresh += 1 },
-                        onGrantAnki = { permissionLauncher.launch(ANKI_PERMISSION) },
-                        needsAnkiPermission = ankiInstalled && !ankiHasPermission,
-                        onAnkiSettings = { screen = AppScreen.SETTINGS },
-                        statusMessage = persistenceError ?: cardStatus,
-                        onBack = { navigateBack() },
-                        onDraftChange = { draft = it.copy(noteKey = java.util.UUID.randomUUID().toString()); cardStatus = null },
-                        onSave = {
-                            val chosenDeck = selectedDeck
-                            if (chosenDeck == null || isSaving || wasAdded(current)) return@CardEditorScreen
-                            isSaving = true
-                            scope.launch {
-                                try {
-                                    cardStatus = null
-                                    runCatching {
-                                        if (!withContext(Dispatchers.IO) { anki.isInstalled() }) error("Install AnkiDroid before adding a card.")
-                                        if (!anki.hasPermission()) error("Allow Dict·Anki to access AnkiDroid, then try again.")
-                                        val deck = anki.listDecks().firstOrNull { it.id == chosenDeck.id }
-                                            ?: error("The selected deck is no longer available. Refresh and choose a deck.")
-                                        val modelId = anki.ensureStudyModel()
-                                        val destination = AnkiDestination(deck, modelId, AnkiDroidClient.STUDY_MODEL_NAME)
-                                        anki.addNote(destination, current)
-                                    }.onSuccess {
-                                        savedDrafts = savedDrafts + current.copy(noteKey = "")
-                                        archivedDrafts = archivedDrafts.filterNot(::wasAdded)
-                                        cardStatus = "Added to ${chosenDeck.name}"
-                                    }.onFailure {
-                                        if (it is kotlinx.coroutines.CancellationException) throw it
-                                        cardStatus = it.message ?: "Could not add the note"
+                    val nextDraft = reviewableDrafts.firstOrNull { it.copy(noteKey = "") != current.copy(noteKey = "") }
+                    androidx.compose.runtime.key(editorVersion) {
+                        CardEditorScreen(
+                            draft = current,
+                            hasNextDraft = nextDraft != null,
+                            imageService = imageService,
+                            isGenerating = isGenerating || savingNewPhrase,
+                            onGenerateImage = ::queueImage,
+                            apiKey = apiKey, imageModel = imageModel, imageSort = imageSort,
+                            onImageModel = { imageModel = it; saveSetting("image_model", it) },
+                            onImageSort = { imageSort = it; saveSetting("image_sort", it) },
+                            isSaving = isSaving,
+                            alreadyAdded = wasAdded(current),
+                            decks = decks,
+                            selectedDeck = selectedDeck,
+                            missingDeck = selectedDeckId != null && selectedDeck == null,
+                            loadingDecks = loadingDecks,
+                            deckError = deckError,
+                            onSelectDeck = selectDeck,
+                            onRefreshDecks = { deckRefresh += 1 },
+                            onGrantAnki = { permissionLauncher.launch(ANKI_PERMISSION) },
+                            needsAnkiPermission = ankiInstalled && !ankiHasPermission,
+                            onAnkiSettings = { screen = AppScreen.SETTINGS },
+                            statusMessage = persistenceError ?: cardStatus,
+                            onBack = { navigateBack() },
+                            onDraftChange = { editDraft(it) },
+                            onReject = {
+                                if (!canReview || wasAdded(current)) return@CardEditorScreen
+                                // Clear first so opening the next draft cannot archive the rejected card.
+                                archivedDrafts = archivedDrafts.filterNot {
+                                    it.noteKey == current.noteKey || it.copy(noteKey = "") == current.copy(noteKey = "")
+                                }
+                                if (readingKey == current.noteKey) { readingKey = ""; readingEncoded = "[]"; readingPhrase = "" }
+                                recentGenerationCards = recentGenerationCards.filterNot { it.noteKey == current.noteKey }
+                                draft = null
+                                cardStatus = null
+                                if (nextDraft != null) openDraft(nextDraft)
+                                else screen = AppScreen.LOOKUP
+                                statusMessage = "Rejected ${current.word}"
+                            },
+                            onSave = { submitted ->
+                                // Read the form directly at submission, even if its observer has
+                                // not yet published the final keystroke to durable draft storage.
+                                val current = if (submitted != draft) editDraft(submitted) else submitted
+                                val chosenDeck = selectedDeck
+                                if (chosenDeck == null || isSaving || wasAdded(current)) return@CardEditorScreen
+                                scope.launch {
+                                    reviewState.export(chosenDeck, current) {
+                                        if (nextDraft != null && screen == AppScreen.CARD_EDITOR && draft == current) {
+                                            openDraft(nextDraft)
+                                            cardStatus = "Added ${current.word} to ${chosenDeck.name}"
+                                        } else if (screen == AppScreen.CARD_EDITOR && draft == current) {
+                                            draft = null
+                                            advanceReading(current.noteKey)
+                                            screen = AppScreen.LOOKUP
+                                            statusMessage = "Added ${current.word} to ${chosenDeck.name}"
+                                        }
+                                        if (readingKey == current.noteKey) advanceReading(current.noteKey)
                                     }
-                                } finally { isSaving = false }
-                            }
-                        },
-                    )
-                } ?: LookupScreen(
-                    lookupDirection = lookupDirection,
-                    onDirectionChange = { lookupDirection = it; lookup = lookup.copy(query = "", entries = emptyList()); statusMessage = null },
-                    query = query,
-                    onQueryChange = { query = it; lookup = lookup.copy(query = "", entries = emptyList()) },
-                    contextText = contextText,
-                    onContextChange = { contextText = it },
-                    contextExpanded = contextExpanded,
-                    onContextExpandedChange = { contextExpanded = it },
-                    dictionaryInfo = dictionaryInfo,
-                    result = lookup,
-                    isGenerating = false,
-                    statusMessage = persistenceError ?: statusMessage,
-                    onSettings = { screen = AppScreen.SETTINGS },
-                    onLookup = ::lookupWord,
-                    onGenerate = {},
-                )
+                                }
+                            },
+                        )
+                    }
+                }
 
                 AppScreen.SETTINGS -> SettingsScreen(
                     dictionaryInfo = dictionaryInfo,
                     importedDictionaries = importedDictionaries,
                     openRouter = openRouter,
-                    apiKey = apiKey,
+                    apiKeyInput = apiKeyInput,
                     model = model,
-                    targetLanguage = targetLanguage,
+                    languageInput = languageInput,
                     decks = decks,
                     selectedDeck = selectedDeck,
                     missingDeck = selectedDeckId != null && selectedDeck == null,
@@ -853,16 +1223,9 @@ private fun LoadedDictAnkiApp(
                     statusMessage = persistenceError ?: statusMessage,
                     importProgress = importProgress,
                     onBack = { navigateBack() },
-                    onApiKeyChange = {
-                        validatedApiKey = null
-                        screen = AppScreen.SETTINGS
-                        apiKey = it
-                        saveSetting(KEY_OPENROUTER, it)
-                    },
-                    onKeyValidated = { key -> if (apiKey == key) validatedApiKey = key },
+                    onKeyValidated = { key -> if (apiKey == key) aiConnection.validatedKey = key },
                     aiConnected = aiConnected,
                     onModelChange = { model = it; saveSetting(KEY_MODEL, it) },
-                    onTargetLanguageChange = { targetLanguage = it; saveSetting(KEY_LANGUAGE, it.ifBlank { "English" }) },
                     onImportDictionary = {
                         if (dictionaryPickerOverride != null) {
                             dictionaryPickerOverride { uri -> importDictionary(uri, persistPermission = false) }
@@ -893,10 +1256,8 @@ private fun LoadedDictAnkiApp(
 private fun LookupScreen(
     lookupDirection: LookupDirection,
     onDirectionChange: (LookupDirection) -> Unit,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    contextText: String,
-    onContextChange: (String) -> Unit,
+    queryInput: TextFieldState,
+    contextInput: TextFieldState,
     contextExpanded: Boolean,
     onContextExpandedChange: (Boolean) -> Unit,
     dictionaryInfo: DictionaryInfo,
@@ -905,222 +1266,287 @@ private fun LookupScreen(
     statusMessage: String?,
     onSettings: () -> Unit,
     onLookup: () -> Unit,
-    onGenerate: (DictionaryEntry?) -> Unit,
+    onGenerate: () -> Unit,
     draftWord: String? = null,
-    draftAdded: Boolean = false,
     onResumeDraft: () -> Unit = {},
     aiConnected: Boolean = true,
     onDrafts: () -> Unit = {},
     draftCount: Int = 0,
+    isQueueing: Boolean = false,
+    recoveryEnabled: Boolean = true,
+    canReview: Boolean = true,
+    isConnecting: Boolean = false,
+    editingSavedPhrase: Boolean = false,
+    onCancelEditing: () -> Unit = {},
+    savedRequests: List<SavedGenerationRequest> = emptyList(),
+    queueError: String? = null,
+    onRetryQueue: () -> Unit = {},
+    onResumeRequest: (SavedGenerationRequest) -> Unit = {},
+    onResumeWaiting: () -> Unit = {},
+    onDiscardRequest: (SavedGenerationRequest) -> Unit = {},
+    onEditRequest: (SavedGenerationRequest) -> Unit = {},
+    queueSummary: String? = null,
     onCancelGeneration: () -> Unit = {},
+    pendingPhrases: List<SavedGenerationRequest> = emptyList(),
+    pendingText: CardDraft? = null,
+    referenceEntries: List<DictionaryEntry> = emptyList(),
+    recentCards: List<CardDraft> = emptyList(),
+    wasCardAdded: (CardDraft) -> Boolean = { false },
+    isAdding: Boolean = false,
+    onAddReading: () -> Unit = {},
+    onSelectCard: (CardDraft) -> Unit = {},
+    readingKey: String = "",
+    readingPhrase: String = "",
+    readingAdded: Boolean = false,
+    onNextWord: () -> Unit = {},
+    onSelectPhrase: (SavedGenerationRequest) -> Unit = {},
+    onOpenReading: (CardDraft) -> Unit = {},
+    onRejectReading: () -> Unit = {},
+    onPhraseDecision: (SavedGenerationRequest, Boolean) -> Unit = { _, _ -> },
+    onRejectPhrase: (SavedGenerationRequest) -> Unit = {},
     autoGenerateImages: Boolean = true,
     onAutoGenerateImages: (Boolean) -> Unit = {},
 ) {
-    val scrollState = rememberScrollState()
-    var wordValue by remember { mutableStateOf(TextFieldValue(query)) }
-    var contextValue by remember { mutableStateOf(TextFieldValue(contextText)) }
-    LaunchedEffect(contextText) {
-        if (contextValue.text != contextText) contextValue = TextFieldValue(contextText)
+    val wordListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val wordListScope = rememberCoroutineScope()
+    fun revealSelectedWord() {
+        wordListScope.launch { wordListState.animateScrollToItem(1) }
     }
-    val wordInteractions = remember { MutableInteractionSource() }
-    LaunchedEffect(query) {
-        if (wordValue.text != query) wordValue = TextFieldValue(query)
-    }
-    LaunchedEffect(wordInteractions) {
-        wordInteractions.interactions.collect { interaction ->
-            if (interaction is PressInteraction.Release) {
-                wordValue = wordValue.copy(selection = TextRange(0, wordValue.text.length))
+    var query by queryInput
+    val contextText by contextInput
+    var showOptions by rememberSaveable { mutableStateOf(false) }
+    var showAddedWords by rememberSaveable { mutableStateOf(false) }
+    val dictionaryEntries = if (query.isNotBlank()) result.entries else referenceEntries
+    val dictionaryQuery = if (query.isNotBlank()) result.query else readingPhrase
+    var showDictionary by rememberSaveable(dictionaryQuery) { mutableStateOf(false) }
+    var showImage by rememberSaveable(readingKey) { mutableStateOf(false) }
+    val focusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val activeRequest = pendingPhrases.firstOrNull { it.draftKey == readingKey }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("dict·anki", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
             }
         }
-    }
-    var selectedSource by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(result.query) { selectedSource = null }
-    val visibleEntries = result.entries.filter { selectedSource == null || it.source == selectedSource }
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().imePadding().testTag("lookup-screen-list"),
-        contentPadding = PaddingValues(bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        item {
-            AppTopBar(
-                title = "dict·anki",
-                subtitle = "quick lookup → lasting memory",
-                leading = {
-                    Image(
-                        painter = painterResource(R.drawable.ic_app_logo),
-                        contentDescription = null,
-                        modifier = Modifier.padding(start = 16.dp, end = 4.dp).size(44.dp),
-                    )
-                },
-                trailing = { IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") } },
-            )
-        }
-        if (draftCount > 0) item { TextButton(onClick = onDrafts, modifier = Modifier.padding(horizontal = 20.dp)) { Text("Other drafts · $draftCount") } }
-        if (!aiConnected) item { TextButton(onClick = onSettings, modifier = Modifier.padding(horizontal = 20.dp)) { Text("Connect AI to generate cards · lookup works offline") } }
-        if (draftWord != null) item {
-            OutlinedButton(
-                onClick = onResumeDraft,
-                enabled = !isGenerating,
-                modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth().testTag("resume-draft"),
-            ) { Text("${if (draftAdded) "Review saved card" else "Continue draft"}: $draftWord") }
-        }
-        item {
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                Text("What did you hear?", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(5.dp))
-                Text(if (query.isBlank() && contextText.isNotBlank()) "Highlight the word or phrase in the context below, then tap Use selected phrase." else "Type a word or phrase. Add the surrounding sentence when the meaning depends on context.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().testTag("lookup-screen-list"),
+            state = wordListState,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (query.isBlank() && readingKey.isBlank() && contextText.isBlank()) item(key = "lookup-welcome") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("What did you discover?", style = MaterialTheme.typography.headlineSmall)
+                    Text("Look up a word offline, or turn a phrase into an Anki card. Add context for a more precise meaning.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-        }
-        item {
-            Card(
-                modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .7f)),
-                shape = RoundedCornerShape(20.dp),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LookupDirection.entries.forEach { direction ->
-                            FilterChip(
-                                selected = lookupDirection == direction,
-                                onClick = { onDirectionChange(direction) },
-                                enabled = !isGenerating,
-                                label = { Text(direction.label) },
-                                modifier = Modifier.testTag("lookup-direction:${direction.name}"),
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = wordValue,
-                        onValueChange = { wordValue = it; if (it.text != query) onQueryChange(it.text) },
-                        interactionSource = wordInteractions,
-                        enabled = !isGenerating,
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("Word or phrase") },
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        trailingIcon = { if (query.isNotBlank()) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
+            item(key = "phrase-input") {
+                LookupPanel {
+                    LookupSectionLabel("LOOK UP A WORD", Icons.Default.Search)
+                    FormTextField(
+                        state = queryInput,
+                        modifier = Modifier.fillMaxWidth().then(Modifier.focusRequester(focusRequester)),
+                        singleLine = true, label = { Text("Word or phrase") },
+                        trailingIcon = { if (query.isNotBlank()) IconButton(onClick = {
+                            query = ""
+                        }) { Icon(Icons.Default.Close, "Clear word or phrase") } },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { onLookup() }),
-                        shape = RoundedCornerShape(14.dp),
+                        onKeyboardAction = { onLookup(); keyboard?.hide() },
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onContextExpandedChange(!contextExpanded) }.padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Default.MoreHoriz, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("Add context", fontWeight = FontWeight.SemiBold)
-                            Text(if (contextText.isBlank()) "Optional, but helps disambiguate" else "Context included", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { showOptions = !showOptions }) { Text(lookupDirection.label) }
+                        TextButton(onClick = { onContextExpandedChange(!contextExpanded) }) {
+                            Text(if (contextText.isBlank()) "+ Context" else "Context included")
                         }
-                        Icon(Icons.Default.ExpandMore, null)
+                        TextButton(onClick = { showOptions = !showOptions }) { Text("Options") }
                     }
-                    if (contextExpanded) {
-                        OutlinedTextField(
-                            value = contextValue,
-                            onValueChange = {
-                                contextValue = it
-                                if (it.text != contextText) onContextChange(it.text)
-                            },
-                            enabled = !isGenerating,
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 3,
-                            maxLines = 5,
-                            label = { Text("Where did you hear it?") },
-                            placeholder = { Text("Paste the sentence, subtitle, or a rough memory…") },
-                            shape = RoundedCornerShape(14.dp),
-                        )
-                        val selectedPhrase = contextValue.text.substring(
-                            contextValue.selection.min, contextValue.selection.max,
-                        ).trim()
-                        TextButton(
-                            onClick = { onQueryChange(selectedPhrase) },
-                            enabled = selectedPhrase.isNotBlank() && !isGenerating,
-                            modifier = Modifier.testTag("use-selected-phrase"),
-                        ) { Text("Use selected phrase") }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Generate images automatically")
-                            Text("Uses your saved image model · additional cost", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Switch(checked = autoGenerateImages, onCheckedChange = onAutoGenerateImages,
-                            enabled = !isGenerating, modifier = Modifier.testTag("auto-generate-images"))
-                    }
-                    Button(
-                        onClick = { onGenerate(null) },
-                        enabled = query.isNotBlank() && !isGenerating,
-                        modifier = Modifier.fillMaxWidth().testTag("generate-card"),
-                    ) { Text(if (isGenerating) "Preparing your card…" else "Generate study card") }
-                    if (isGenerating) TextButton(onClick = onCancelGeneration) { Text("Cancel generation") }
-                    Button(
-                        onClick = onLookup,
-                        enabled = query.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
+                    OutlinedButton(onClick = { onLookup(); keyboard?.hide() }, enabled = query.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().testTag("lookup-dictionary")) {
                         Icon(Icons.Default.Search, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Look up in ${dictionaryInfo.name}", fontWeight = FontWeight.Bold)
+                        Text("Look up in dictionary")
+                    }
+                    if (contextExpanded) {
+                        FormTextField(
+                            state = contextInput,
+                            modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+                            label = { Text("Where did you hear it?") },
+                        )
+                        val selected = contextText.substring(contextInput.selection.min, contextInput.selection.max).trim()
+                        TextButton(onClick = { query = selected }, enabled = selected.isNotBlank(),
+                            modifier = Modifier.testTag("use-selected-phrase")) { Text("Use selected phrase") }
+                    }
+                }
+            }
+            if (dictionaryQuery.isNotBlank() && dictionaryEntries.isNotEmpty()) item(key = "dictionary:${dictionaryQuery}") {
+                LookupPanel {
+                    val entry = dictionaryEntries.first()
+                    LookupSectionLabel("Dictionary · ${entry.headword}", Icons.AutoMirrored.Filled.MenuBook)
+                    if (entry.headword != dictionaryQuery) Text("Related headword for “${dictionaryQuery}”", style = MaterialTheme.typography.bodySmall)
+                    if (!showDictionary) Text(entry.definition, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    TextButton(onClick = { showDictionary = !showDictionary }) {
+                        Text(if (showDictionary) "Hide dictionary entries" else "Full dictionary entry · ${dictionaryEntries.size}")
+                    }
+                }
+            }
+            if (showDictionary) itemsIndexed(dictionaryEntries, key = { index, _ -> "dictionary-entry:$dictionaryQuery:$index" }) { index, entry ->
+                var expanded by rememberSaveable(dictionaryQuery, entry.source, entry.headword, index) { mutableStateOf(index == 0) }
+                DefinitionCard(entry = entry, expanded = expanded, onExpandedChange = { expanded = !expanded }, index = index)
+            }
+            if (query.isNotBlank() && result.query.isNotBlank() && dictionaryEntries.isEmpty()) item {
+                Text("No dictionary match. Generate meaning and context with AI.")
+            }
+            // Stable key and ownership: queue completion only changes status, never removes this item.
+            if (readingKey.isNotBlank()) item(key = "reading:$readingKey") {
+                LookupPanel(Modifier.testTag("reading-result"), prominent = true) {
+                    LookupSectionLabel("YOUR STUDY CARD", Icons.Default.AutoAwesome)
+                    Text(readingPhrase, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary)
+                    if (pendingText != null) {
+                        Text(pendingText.meaning, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Medium)
+                        ReadingContext(pendingText.context, pendingText.translation)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { WordStatusBadge(when {
+                                readingAdded -> "Added to Anki"
+                                activeRequest?.stage == GenerationStage.ADDING -> "Adding to Anki…"
+                                pendingText.imageFilename.isNotBlank() && activeRequest == null -> "Ready to add · Image ready"
+                                activeRequest?.stage == GenerationStage.TEXT_READY && activeRequest.autoImages -> "Image generating…"
+                                activeRequest != null -> "Finishing card…"
+                                else -> "Ready to add"
+                            }, added = readingAdded) }
+                            if (pendingText.imageFilename.isNotBlank()) TextButton(onClick = { showImage = !showImage }) {
+                                Text(if (showImage) "Hide image" else "View image")
+                            }
+                        }
+                        if (showImage) ReadingImage(pendingText.imageFilename)
+                        TextButton(onClick = { onOpenReading(pendingText) }, enabled = canReview) { Text("More examples · Edit card") }
+                    } else {
+                        Text(when {
+                            activeRequest?.stage == GenerationStage.WAITING -> "Waiting in queue"
+                            activeRequest == null && !isGenerating && !isQueueing -> "Generation stopped. Check your words below."
+                            else -> "Generating meaning and context…"
+                        })
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OutlinedButton(onClick = { onNextWord(); focusRequester.requestFocus(); keyboard?.show() }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Enter another word")
+                    }
+                }
+            }
+            if (statusMessage != null) item { StatusBanner(statusMessage) }
+            if (queueError != null) item {
+                Text(queueError, color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = onRetryQueue) { Text("Retry loading saved phrases") }
+            }
+            if (draftWord != null) item {
+                TextButton(onClick = onResumeDraft, enabled = canReview, modifier = Modifier.testTag("resume-draft")) {
+                    Text("Continue draft: $draftWord")
+                }
+            }
+            if (draftCount > 0) item { TextButton(onClick = onDrafts, enabled = canReview) { Text("Other drafts · $draftCount") } }
+            item {
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Your words", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    val count = (pendingPhrases + savedRequests).distinctBy { it.id }.size + recentCards.count { card -> pendingPhrases.none { it.draftKey == card.noteKey } }
+                    WordStatusBadge(count.toString())
+                }
+            }
+            if (savedRequests.isNotEmpty()) item {
+                GenerationRecoveryControls(savedRequests, enabled = recoveryEnabled,
+                    onResumeWaiting = { onResumeWaiting() },
+                    onResume = { onResumeRequest(it) },
+                    onDiscard = onDiscardRequest, onEdit = { onEditRequest(it) })
+            }
+            item {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !showAddedWords, onClick = { showAddedWords = false }, label = { Text("Needs attention") })
+                    FilterChip(selected = showAddedWords, onClick = { showAddedWords = true }, label = { Text("Added to Anki") }, modifier = Modifier.testTag("show-added-words"))
+                }
+            }
+            if (isGenerating) item { Text(queueSummary ?: "Generating cards…", Modifier.testTag("generation-queue")) }
+            items(if (showAddedWords) emptyList() else (pendingPhrases + savedRequests).distinctBy { it.id }, key = { it.id }) { request ->
+                WordQueueCard(
+                    word = request.query,
+                    status = when (request.stage) {
+                        GenerationStage.WAITING -> "Waiting"
+                        GenerationStage.ACTIVE -> "Generating"
+                        GenerationStage.TEXT_READY -> "Finishing image"
+                        GenerationStage.ADDING -> "Adding to Anki"
+                        GenerationStage.INTERRUPTED -> "Interrupted"
+                        GenerationStage.FAILED -> "Failed"
+                    },
+                    selected = request.draftKey == readingKey,
+                    error = request.stage in setOf(GenerationStage.INTERRUPTED, GenerationStage.FAILED),
+                    detail = if (request.addToDeck != null) "Will add to Anki" else "Needs review",
+                    onClick = { onSelectPhrase(request); revealSelectedWord() },
+                )
+            }
+            items(recentCards.filter { card -> wasCardAdded(card) == showAddedWords && pendingPhrases.none { it.draftKey == card.noteKey } }, key = { "ready:${it.noteKey}" }) { card ->
+                WordQueueCard(word = card.word, status = if (wasCardAdded(card)) "Added to Anki" else "Ready to add",
+                    selected = card.noteKey == readingKey, added = wasCardAdded(card), onClick = { onSelectCard(card); revealSelectedWord() })
+            }
+            if (!isGenerating && savedRequests.isEmpty()) item { Text("No pending generations") }
+            if (isGenerating || savedRequests.any { it.stage == GenerationStage.WAITING && it.autoResume }) item { TextButton(onClick = onCancelGeneration, enabled = !isQueueing) { Text("Cancel all pending generations") } }
+            if (!aiConnected) item { TextButton(onClick = onSettings) { Text("Connect AI · dictionary works offline") } }
+        }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 8.dp) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (query.isNotBlank() || readingKey.isBlank()) Button(
+                    onClick = { keyboard?.hide(); onGenerate() }, enabled = query.isNotBlank() && !isQueueing,
+                    modifier = Modifier.fillMaxWidth().testTag("generate-card"),
+                ) { Text(if (isQueueing) "Saving phrase…" else if (isConnecting) "Reconnecting AI…" else "Generate meaning & card") }
+                if (activeRequest != null) {
+                    Text(if (activeRequest.addToDeck != null) "Will add to Anki when ready" else "Saved for review before adding", style = MaterialTheme.typography.bodySmall)
+                    if (activeRequest.stage != GenerationStage.ADDING) FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Button(onClick = { onPhraseDecision(activeRequest, true) }) { Text("Add when ready") }
+                        TextButton(onClick = { onPhraseDecision(activeRequest, false) }) { Text("Review later") }
+                        TextButton(onClick = { onRejectPhrase(activeRequest) }) { Text("Reject") }
+                    }
+                } else if (pendingText != null) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onOpenReading(pendingText) }, enabled = canReview) { Text(if (readingAdded) "View card" else "Review & edit card") }
+                        if (!readingAdded) {
+                            Button(onClick = onAddReading, enabled = !isAdding) { Text(if (isAdding) "Adding to Anki…" else "Add to Anki") }
+                            TextButton(onClick = onRejectReading, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Reject") }
+                        }
                     }
                 }
             }
         }
-        if (statusMessage != null) {
-            item { StatusBanner(statusMessage) }
-        }
-        item {
-            Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(dictionaryInfo.name, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.width(8.dp))
-                Text("·", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                Text(if (dictionaryInfo.isDemo) "demo source" else "local MDX", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        if (result.entries.map { it.source }.distinct().size > 1) item {
-            FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = selectedSource == null, onClick = { selectedSource = null }, label = { Text("All dictionaries") })
-                result.entries.map { it.source }.distinct().forEach { source ->
-                    FilterChip(selected = selectedSource == source, onClick = { selectedSource = source }, label = { Text(source) })
-                }
-            }
-        }
-        if (result.query.isNotBlank() && result.entries.isNotEmpty() && result.entries.none { it.headword.equals(result.query, true) }) item { Text("Related headwords · no exact match for “${result.query}”", Modifier.padding(horizontal = 20.dp)) }
-        if (result.query.isNotBlank()) item {
-            ResultHeader(result.query, visibleEntries.size)
-        }
-        if (result.query.isNotBlank() && result.entries.isEmpty()) item {
-            Text("No dictionary match. Try the infinitive or dictionary headword for an inflected word, or generate a card using your context.", Modifier.padding(horizontal = 20.dp))
-        }
-        itemsIndexed(visibleEntries, key = { index, _ -> index }) { _, entry ->
-            DefinitionCard(
-                entry = entry,
-                isPrimary = entry == result.entries.firstOrNull(),
-                onGenerate = { onGenerate(entry) },
-                isGenerating = isGenerating,
-            )
-        }
-        item {
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp).horizontalScroll(scrollState),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AssistChip("MDX", Icons.Default.Book)
-                if (contextText.isNotBlank()) AssistChip("Context-aware", Icons.Default.Link)
-                AssistChip("Editable card", Icons.Default.ContentCopy)
-            }
-        }
     }
+    if (showOptions) AlertDialog(
+        onDismissRequest = { showOptions = false }, title = { Text("Lookup options") },
+        text = { Column {
+            LookupDirection.entries.forEach { direction ->
+                FilterChip(selected = lookupDirection == direction, onClick = { onDirectionChange(direction) },
+                    label = { Text(direction.label) }, modifier = Modifier.testTag("lookup-direction:${direction.name}"))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Generate images automatically", Modifier.weight(1f))
+                Switch(autoGenerateImages, onAutoGenerateImages, modifier = Modifier.testTag("auto-generate-images"))
+            }
+            Text("Images use your saved model and cost extra.", style = MaterialTheme.typography.bodySmall)
+            if (editingSavedPhrase) TextButton(onClick = { onCancelEditing(); showOptions = false }) { Text("Cancel editing saved phrase") }
+        } }, confirmButton = { TextButton(onClick = { showOptions = false }) { Text("Done") } },
+    )
+
+
 }
 
 @Composable
 private fun CardEditorScreen(
     draft: CardDraft,
+    hasNextDraft: Boolean,
     imageService: com.tim.d2a.data.FlashcardImageService?,
+    isGenerating: Boolean,
+    onGenerateImage: (CardDraft, com.tim.d2a.data.ImageModel, String) -> Unit,
     apiKey: String,
     imageModel: String,
     imageSort: String,
@@ -1141,21 +1567,35 @@ private fun CardEditorScreen(
     statusMessage: String?,
     onBack: () -> Unit,
     onDraftChange: (CardDraft) -> Unit,
-    onSave: () -> Unit,
+    onSave: (CardDraft) -> Unit,
+    onReject: () -> Unit,
 ) {
-    val imageControls = rememberImageControls(draft, apiKey, imageModel, imageSort, !isSaving, onImageModel, onImageSort, onDraftChange, imageService)
-    val validationError = when {
-        draft.word.isBlank() -> "Enter a Spanish word or phrase."
-        draft.meaning.isBlank() -> "Enter the English meaning."
-        else -> AnkiStudyNoteSpec.validationError(draft)
+    val fields = rememberSaveable(saver = CardTextForm.saver(draft, processSessionId)) { CardTextForm(draft) }
+    val latestDraft by androidx.compose.runtime.rememberUpdatedState(draft)
+    val latestChange by androidx.compose.runtime.rememberUpdatedState(onDraftChange)
+    LaunchedEffect(fields) {
+        snapshotFlow { fields.applyTo(latestDraft) }.collect { edited ->
+            if (edited != latestDraft) latestChange(edited)
+        }
     }
-    androidx.compose.runtime.CompositionLocalProvider(LocalEditorEnabled provides !isSaving) {
+    val editedDraft = fields.applyTo(draft)
+    val imageControls = rememberImageControls(editedDraft, apiKey, imageModel, imageSort, !isSaving, onImageModel, onImageSort, onDraftChange, imageService, isGenerating, onGenerateImage)
+    val validationError = when {
+        editedDraft.word.isBlank() -> "Enter a Spanish word or phrase."
+        editedDraft.meaning.isBlank() -> "Enter the English meaning."
+        else -> AnkiStudyNoteSpec.validationError(editedDraft)
+    }
+    androidx.compose.runtime.CompositionLocalProvider(LocalEditorEnabled provides (!isSaving && !isGenerating)) {
     Scaffold(
         topBar = {
             AppTopBar(
                 title = "Review card",
                 subtitle = "AI-generated · always editable",
-                leading = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                leading = { IconButton(onClick = {
+                    val edited = fields.applyTo(latestDraft)
+                    if (edited != latestDraft) latestChange(edited)
+                    onBack()
+                }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
         },
         bottomBar = {
@@ -1173,21 +1613,28 @@ private fun CardEditorScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Production card", style = MaterialTheme.typography.labelMedium)
                             Switch(
-                                checked = draft.includeProduction,
-                                onCheckedChange = { onDraftChange(draft.copy(includeProduction = it)) },
-                                enabled = !isSaving,
+                                checked = editedDraft.includeProduction,
+                                onCheckedChange = { onDraftChange(editedDraft.copy(includeProduction = it)) },
+                                enabled = !isSaving && !isGenerating,
                                 modifier = Modifier.testTag("include-production-switch"),
                             )
                         }
                         Button(
-                            onClick = onSave,
+                            onClick = { onSave(fields.applyTo(latestDraft)) },
                             enabled = !alreadyAdded && !isSaving && !imageControls.isGenerating && !loadingDecks && selectedDeck != null && validationError == null,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("add-to-anki"),
                             shape = RoundedCornerShape(15.dp),
                         ) {
                             Icon(Icons.Default.Add, null)
                             Spacer(Modifier.width(8.dp))
-                            Text(when { alreadyAdded -> "Added to AnkiDroid"; isSaving -> "Adding to AnkiDroid…"; else -> "Add to AnkiDroid" }, fontWeight = FontWeight.Bold)
+                            Text(when { alreadyAdded -> "Added to AnkiDroid"; isSaving -> "Adding to AnkiDroid…"; hasNextDraft -> "Add to AnkiDroid & review next"; else -> "Add to AnkiDroid" }, fontWeight = FontWeight.Bold)
+                        }
+                        if (!alreadyAdded) TextButton(
+                            onClick = onReject,
+                            enabled = !isSaving && !imageControls.isGenerating,
+                            modifier = Modifier.fillMaxWidth().testTag("reject-word"),
+                        ) {
+                            Text("Reject word", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -1206,17 +1653,17 @@ private fun CardEditorScreen(
                 if (needsAnkiPermission) TextButton(onClick = onGrantAnki) { Text("Allow AnkiDroid access") }
                 if (deckError != null) TextButton(onClick = onAnkiSettings) { Text("AnkiDroid setup") }
             }
-            item { CardPreview(draft) }
+            item { CardPreview(editedDraft) }
             item { imageControls.content() }
-            item { EditorField("Explanation", draft.explanation, { onDraftChange(draft.copy(explanation = it)) }, minLines = 2) }
+            item { EditorField("Explanation", fields.explanation, minLines = 2) }
             item {
                 var showFields by remember { mutableStateOf(false) }
                 TextButton(onClick = { showFields = !showFields }, modifier = Modifier.testTag("preview-fields")) {
                     Text(if (showFields) "Hide card fields" else "Preview card fields")
                 }
                 if (showFields) Column(Modifier.testTag("card-fields-preview"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val savedFields = runCatching { AnkiStudyNoteSpec.buildFields(draft) }.getOrNull()
-                    if (savedFields == null) Text(AnkiStudyNoteSpec.validationError(draft).orEmpty())
+                    val savedFields = runCatching { AnkiStudyNoteSpec.buildFields(editedDraft) }.getOrNull()
+                    if (savedFields == null) Text(AnkiStudyNoteSpec.validationError(editedDraft).orEmpty())
                     else AnkiStudyNoteSpec.fields.zip(savedFields).forEach { (name, value) -> Text("$name: $value") }
                 }
             }
@@ -1224,45 +1671,37 @@ private fun CardEditorScreen(
                 SectionTitle("Recognition card", "The Spanish phrase becomes its English meaning when you flip.")
             }
             item {
-                EditorField("Spanish word or phrase", draft.word, {
-                    onDraftChange(draft.copy(word = it, productionAnswer = it))
-                }, testTag = "spanish-word-field")
+                EditorField("Spanish word or phrase", fields.word, testTag = "spanish-word-field")
                 Text("Changing the expression also requires updating it in every example below.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item {
-                EditorField("Meaning", draft.meaning, { onDraftChange(draft.copy(meaning = it)) }, minLines = 2)
+                EditorField("Meaning", fields.meaning, minLines = 2)
             }
             item {
-                EditorField("Translation", draft.translation, { onDraftChange(draft.copy(translation = it)) }, placeholder = "Optional full-sentence translation", minLines = 2)
+                EditorField("Translation", fields.translation, placeholder = "Optional full-sentence translation", minLines = 2)
             }
             item {
-                EditorField("Spanish recognition sentence · mark the phrase with [[…]]", draft.context,
-                    { onDraftChange(draft.copy(context = it)) }, minLines = 2, testTag = "recognition-context-field")
+                EditorField("Spanish recognition sentence · mark the phrase with [[…]]", fields.context, minLines = 2, testTag = "recognition-context-field")
             }
-            if (draft.recognitionAlternatives.isNotEmpty()) item {
-                ContextAlternativesEditor("Other recognition examples", draft.recognitionAlternatives,
-                    { onDraftChange(draft.copy(recognitionAlternatives = it)) })
+            if (editedDraft.recognitionAlternatives.isNotEmpty()) item {
+                ContextAlternativesEditor("Other recognition examples", fields.recognitionAlternatives)
             }
             item {
-                EditorField("Dictionary notes", draft.definitions, { onDraftChange(draft.copy(definitions = it)) }, minLines = 3, testTag = "dictionary-notes-field")
+                EditorField("Dictionary notes", fields.definitions, minLines = 3, testTag = "dictionary-notes-field")
             }
-            if (draft.includeProduction) {
-                item { EditorField("Spanish production sentence · mark the phrase with [[…]]", draft.productionContext,
-                    { onDraftChange(draft.copy(productionContext = it)) }, minLines = 2, testTag = "production-context-field") }
-                item { EditorField("Production sentence translation", draft.productionTranslation,
-                    { onDraftChange(draft.copy(productionTranslation = it)) }, minLines = 2) }
-                if (draft.productionAlternatives.isNotEmpty()) item {
-                    ContextAlternativesEditor("Other production examples", draft.productionAlternatives,
-                        { onDraftChange(draft.copy(productionAlternatives = it)) })
+            if (editedDraft.includeProduction) {
+                item { EditorField("Spanish production sentence · mark the phrase with [[…]]", fields.productionContext, minLines = 2, testTag = "production-context-field") }
+                item { EditorField("Production sentence translation", fields.productionTranslation, minLines = 2) }
+                if (editedDraft.productionAlternatives.isNotEmpty()) item {
+                    ContextAlternativesEditor("Other production examples", fields.productionAlternatives)
                 }
                 item {
                     var expanded by remember { mutableStateOf(true) }
                     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide English cue" else "Edit English cue") }
-                    if (expanded) EditorField("English cue · mark the phrase with [[…]]", draft.productionPrompt,
-                        { onDraftChange(draft.copy(productionPrompt = it)) }, minLines = 2)
+                    if (expanded) EditorField("English cue · mark the phrase with [[…]]", fields.productionPrompt, minLines = 2)
                 }
             }
-            item { EditorField("Tags", draft.tags, { onDraftChange(draft.copy(tags = it)) }, placeholder = "language, tv-show, phrase", minLines = 1) }
+            item { EditorField("Tags", fields.tags, placeholder = "language, tv-show, phrase", minLines = 1) }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1282,9 +1721,9 @@ private fun SettingsScreen(
     dictionaryInfo: DictionaryInfo,
     importedDictionaries: List<DictionaryInfo>,
     openRouter: OpenRouterService,
-    apiKey: String,
+    apiKeyInput: TextFieldState,
     model: String,
-    targetLanguage: String,
+    languageInput: TextFieldState,
     decks: List<AnkiDeck>,
     selectedDeck: AnkiDeck?,
     missingDeck: Boolean,
@@ -1299,11 +1738,9 @@ private fun SettingsScreen(
     statusMessage: String?,
     importProgress: DictionaryImportProgress?,
     onBack: () -> Unit,
-    onApiKeyChange: (String) -> Unit,
     onKeyValidated: (String) -> Unit,
     aiConnected: Boolean,
     onModelChange: (String) -> Unit,
-    onTargetLanguageChange: (String) -> Unit,
     onImportDictionary: () -> Unit,
     onRenameDictionary: (DictionaryInfo, String) -> Unit,
     onRemoveDictionary: (DictionaryInfo) -> Unit,
@@ -1311,6 +1748,7 @@ private fun SettingsScreen(
     onPreviewDictionary: suspend (DictionaryInfo) -> List<DictionaryEntry>,
     onGrantAnki: () -> Unit,
 ) {
+    val apiKey by apiKeyInput
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var models by remember { mutableStateOf(emptyList<OpenRouterModel>()) }
@@ -1318,14 +1756,16 @@ private fun SettingsScreen(
     var modelLoadError by remember { mutableStateOf<String?>(null) }
     var modelListVersion by remember { mutableStateOf(0) }
     var modelMenuExpanded by remember { mutableStateOf(false) }
-    var modelSearch by remember { mutableStateOf("") }
+    val modelSearchInput = rememberTextFieldState()
+    var modelSearch by modelSearchInput
     var validatingKey by remember { mutableStateOf(false) }
     var showApiKey by remember { mutableStateOf(false) }
     val latestApiKey by androidx.compose.runtime.rememberUpdatedState(apiKey)
-    var keyValidationMessage by remember { mutableStateOf<String?>(null) }
-    var keyValidationSucceeded by remember { mutableStateOf(false) }
+    var keyValidationMessage by remember(apiKey) { mutableStateOf<String?>(null) }
+    var keyValidationSucceeded by remember(apiKey) { mutableStateOf(false) }
     var editingDictionary by remember { mutableStateOf<DictionaryInfo?>(null) }
-    var dictionaryNameDraft by remember { mutableStateOf("") }
+    val dictionaryNameInput = rememberTextFieldState()
+    var dictionaryNameDraft by dictionaryNameInput
     var removingDictionary by remember { mutableStateOf<DictionaryInfo?>(null) }
     var preview by remember { mutableStateOf<Pair<DictionaryInfo, List<DictionaryEntry>>?>(null) }
     var dictionaryPreviewError by remember { mutableStateOf<String?>(null) }
@@ -1336,6 +1776,16 @@ private fun SettingsScreen(
         }
     }
     val selectedModel = models.firstOrNull { it.id == model }
+    var standardPrices by remember(openRouter, apiKey, model, modelListVersion) { mutableStateOf<List<OpenRouterModel>?>(null) }
+    var standardPriceError by remember(openRouter, apiKey, model, modelListVersion) { mutableStateOf(false) }
+    LaunchedEffect(openRouter, apiKey, model, modelListVersion) {
+        if (apiKey.isBlank() || model.isBlank()) return@LaunchedEffect
+        delay(400)
+        try {
+            standardPrices = com.tim.d2a.data.OpenRouterNetwork.read { openRouter.standardTierPrices(apiKey, model) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { standardPriceError = true }
+    }
 
     LaunchedEffect(openRouter, modelListVersion, apiKey) {
         if (apiKey.isBlank()) {
@@ -1348,7 +1798,7 @@ private fun SettingsScreen(
         modelLoadError = null
         delay(400)
         try {
-            models = openRouter.listJsonCapableModels(apiKey)
+            models = com.tim.d2a.data.OpenRouterNetwork.read { openRouter.listJsonCapableModels(apiKey) }
             if (models.isNotEmpty() && models.none { it.id == model }) {
                 modelLoadError = "Your selected model is unavailable. Choose a replacement and check its price."
                 onModelChange("")
@@ -1448,22 +1898,20 @@ private fun SettingsScreen(
             }
             item(key = "openrouter") {
                 SettingsSection("OpenRouter · bring your own key", "AI is required to create study cards. The key is stored on this device and sent only to the endpoint below.", Icons.Default.AutoAwesome) {
-                    OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = {
-                            onApiKeyChange(it)
-                            keyValidationMessage = null
-                            keyValidationSucceeded = false
-                        },
+                    FormTextField(
+                        state = apiKeyInput,
                         modifier = Modifier.fillMaxWidth().testTag("openrouter-api-key"),
                         singleLine = true,
                         label = { Text("OpenRouter API key") },
                         placeholder = { Text("sk-or-v1-…") },
                         leadingIcon = { Icon(Icons.Default.Key, null) },
-                        visualTransformation = if (showApiKey) androidx.compose.ui.text.input.VisualTransformation.None else PasswordVisualTransformation(),
+                        secure = true, showSecret = showApiKey,
                         trailingIcon = { IconButton(onClick = { showApiKey = !showApiKey }) { Icon(Icons.Default.Visibility, if (showApiKey) "Hide API key" else "Show API key") } },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                            autoCorrectEnabled = false, imeAction = ImeAction.Done,
+                        ),
+                        onKeyboardAction = { focusManager.clearFocus() },
                         shape = RoundedCornerShape(12.dp),
                     )
                     Row(
@@ -1478,7 +1926,7 @@ private fun SettingsScreen(
                                 keyValidationSucceeded = false
                                 val keyToValidate = apiKey
                                 scope.launch {
-                                    runCatching { openRouter.validateApiKey(keyToValidate) }
+                                    runCatching { com.tim.d2a.data.OpenRouterNetwork.read { openRouter.validateApiKey(keyToValidate) } }
                                         .onSuccess {
                                             if (latestApiKey == keyToValidate) {
                                                 keyValidationMessage = "OpenRouter API key is valid."
@@ -1531,16 +1979,23 @@ private fun SettingsScreen(
                         }
                         else -> Text("Only models that support structured JSON output are listed. Speed is ranked by recent OpenRouter throughput.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    if (model.isNotBlank()) {
+                        val rates = standardPrices
+                        Text(when {
+                            standardPriceError || rates?.isEmpty() == true -> "Standard-tier price unavailable. Check this model on OpenRouter before generating."
+                            rates == null -> "Loading standard-tier prices…"
+                            else -> "Standard tier · " + tokenPriceRange(rates)
+                        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = targetLanguage,
-                        onValueChange = onTargetLanguageChange,
+                    FormTextField(
+                        state = languageInput,
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("Full-sentence translation language") },
                         shape = RoundedCornerShape(12.dp),
                     )
-                    Text("Card cues remain English and answers Spanish. This setting changes full-sentence translations only. Model prices show input/output cost per million tokens.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Card cues remain English and answers Spanish. This setting changes full-sentence translations only. Card generation uses the standard service tier. Picker prices are catalog minimums per million tokens and may include Flex; standard prices can be higher and vary by provider. Reasoning tokens also count as output.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item {
@@ -1581,9 +2036,8 @@ private fun SettingsScreen(
             onDismissRequest = { editingDictionary = null },
             title = { Text("Rename dictionary") },
             text = {
-                OutlinedTextField(
-                    value = dictionaryNameDraft,
-                    onValueChange = { dictionaryNameDraft = it },
+                FormTextField(
+                    state = dictionaryNameInput,
                     modifier = Modifier.fillMaxWidth().testTag("dictionary-name-field"),
                     singleLine = true,
                     label = { Text("Dictionary name") },
@@ -1661,9 +2115,8 @@ private fun SettingsScreen(
             ) {
                 Text("Choose a model", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 if (apiKey.isNotBlank()) {
-                    OutlinedTextField(
-                        value = modelSearch,
-                        onValueChange = { modelSearch = it },
+                    FormTextField(
+                        state = modelSearchInput,
                         modifier = Modifier.fillMaxWidth().testTag("model-search-field"),
                         singleLine = true,
                         label = { Text("Search models") },
@@ -1726,7 +2179,8 @@ private fun DeckPicker(
     onRefreshDecks: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf("") }
+    val searchInput = rememberTextFieldState()
+    var search by searchInput
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Destination deck", fontWeight = FontWeight.SemiBold)
         OutlinedButton(
@@ -1749,7 +2203,7 @@ private fun DeckPicker(
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Choose a deck", style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(value = search, onValueChange = { search = it }, singleLine = true,
+            FormTextField(state = searchInput, singleLine = true,
                 label = { Text("Search decks") }, modifier = Modifier.fillMaxWidth().testTag("deck-search-field"))
             val matchingDecks = remember(decks, search) { decks.filter { it.name.contains(search, ignoreCase = true) } }
             if (matchingDecks.isEmpty()) Text("No matching decks.")
@@ -1768,17 +2222,13 @@ private fun DeckPicker(
 }
 
 @Composable
-private fun ContextAlternativesEditor(title: String, contexts: List<StudyContext>, onChange: (List<StudyContext>) -> Unit) {
+private fun ContextAlternativesEditor(title: String, contexts: List<ContextInputs>) {
     var expanded by remember { mutableStateOf(true) }
     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide $title" else "$title · ${contexts.size}") }
     if (expanded) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         contexts.forEachIndexed { index, context ->
-            EditorField("Example ${index + 2} · mark the phrase with [[…]]", context.sentence, { text ->
-                onChange(contexts.mapIndexed { i, item -> if (i == index) item.copy(sentence = text) else item })
-            }, minLines = 2)
-            EditorField("Example ${index + 2} translation", context.translation, { text ->
-                onChange(contexts.mapIndexed { i, item -> if (i == index) item.copy(translation = text) else item })
-            })
+            EditorField("Example ${index + 2} · mark the phrase with [[…]]", context.sentence, minLines = 2)
+            EditorField("Example ${index + 2} translation", context.translation)
         }
     }
 }
@@ -1847,38 +2297,44 @@ private fun CardPreview(draft: CardDraft) {
 }
 
 @Composable
-private fun DefinitionCard(entry: DictionaryEntry, isPrimary: Boolean, onGenerate: () -> Unit, isGenerating: Boolean) {
+internal fun DefinitionCard(
+    entry: DictionaryEntry,
+    expanded: Boolean,
+    onExpandedChange: () -> Unit,
+    index: Int = 0,
+) {
     Card(
-        modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = if (isPrimary) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .46f)),
-        border = if (isPrimary) BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .8f)) else null,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .46f)),
         shape = RoundedCornerShape(18.dp),
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(entry.headword, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                if (entry.partOfSpeech.isNotBlank()) Text(entry.partOfSpeech, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.weight(1f))
-
-            }
-            Text(entry.definition, style = MaterialTheme.typography.bodyLarge, lineHeight = 25.sp)
-            if (entry.example.isNotBlank()) {
-                Text("“${entry.example}”", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .5f))
-            Button(
-                onClick = onGenerate,
-                enabled = !isGenerating,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                shape = RoundedCornerShape(12.dp),
+        Column {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onExpandedChange)
+                    .testTag("dictionary-entry-toggle:$index")
+                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(Icons.Default.AutoAwesome, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (isGenerating) "Preparing your card…" else "Create study card", fontWeight = FontWeight.Bold)
-                Spacer(Modifier.weight(1f))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, null)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(entry.source, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(entry.headword, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (entry.partOfSpeech.isNotBlank()) Text(entry.partOfSpeech,
+                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                }
+                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    if (expanded) "Collapse entry" else "Expand entry")
+            }
+            if (expanded) {
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SelectionContainer {
+                        Text(entry.definition, style = MaterialTheme.typography.bodyLarge, lineHeight = 26.sp)
+                    }
+                    if (entry.example.isNotBlank()) Text("“${entry.example}”",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -1887,15 +2343,13 @@ private fun DefinitionCard(entry: DictionaryEntry, isPrimary: Boolean, onGenerat
 @Composable
 private fun EditorField(
     label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
+    state: TextFieldState,
     placeholder: String = "",
     minLines: Int = 1,
     testTag: String? = null,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+    FormTextField(
+        state = state,
         enabled = LocalEditorEnabled.current,
         modifier = Modifier.fillMaxWidth().then(testTag?.let { Modifier.testTag(it) } ?: Modifier),
         label = { Text(label) },
@@ -1969,7 +2423,7 @@ private fun ResultHeader(query: String, count: Int) {
 @Composable
 private fun StatusBanner(message: String) {
     Surface(
-        modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth(),
+        modifier = Modifier.padding(horizontal = 20.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         color = MaterialTheme.colorScheme.primaryContainer,
         shape = RoundedCornerShape(12.dp),
     ) {
@@ -1981,9 +2435,19 @@ private fun StatusBanner(message: String) {
     }
 }
 
+private fun tokenPriceRange(rates: List<OpenRouterModel>): String {
+    fun range(values: List<Double>): String {
+        val low = values.min()
+        val high = values.max()
+        return com.tim.d2a.data.usd(low) + if (low != high) "–" + com.tim.d2a.data.usd(high) else ""
+    }
+    return "input ${range(rates.map { it.promptPricePerMillion })} · output ${range(rates.map { it.completionPricePerMillion })} /M tokens"
+}
+
 private fun modelCost(model: OpenRouterModel): String {
     fun price(amount: Double): String {
-        if (amount <= 0.0) return "free"
+        if (!amount.isFinite() || amount < 0) return "unavailable"
+        if (amount == 0.0) return "free"
         val decimals = when {
             amount >= 0.01 -> 2
             amount >= 0.0001 -> 4
@@ -1991,7 +2455,7 @@ private fun modelCost(model: OpenRouterModel): String {
         }
         return "\$${String.format(java.util.Locale.US, "%.$decimals" + "f", amount)}"
     }
-    return "Input ${price(model.promptPricePerMillion)} · output ${price(model.completionPricePerMillion)}"
+    return "Catalog min · input ${price(model.promptPricePerMillion)} · output ${price(model.completionPricePerMillion)}"
 }
 
 @Composable
@@ -2005,7 +2469,15 @@ private fun AssistChip(label: String, icon: androidx.compose.ui.graphics.vector.
     }
 }
 
-private fun securePreferences(context: Context): SharedPreferences = runCatching {
+private var cachedPreferences: SharedPreferences? = null
+
+@Synchronized
+internal fun securePreferences(context: Context): SharedPreferences {
+    cachedPreferences?.let { return it }
+    return createSecurePreferences(context.applicationContext).also { cachedPreferences = it }
+}
+
+private fun createSecurePreferences(context: Context): SharedPreferences = runCatching {
     val masterKey = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
     EncryptedSharedPreferences.create(
         context,
@@ -2026,9 +2498,5 @@ private const val KEY_MDX_URIS = "mdx_uris"
 private const val KEY_MDX_URI_LEGACY = "mdx_uri"
 private fun dictionaryNamePreferenceKey(uri: String): String = "mdx_name:$uri"
 private const val ANKI_PERMISSION = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
-
-private fun readDraftState(prefs: SharedPreferences, key: String): List<CardDraft> = runCatching {
-    DraftStorage.decode(prefs.getString(key, "[]").orEmpty())
-}.getOrDefault(emptyList())
 
 private val LocalEditorEnabled = androidx.compose.runtime.compositionLocalOf { true }

@@ -1,13 +1,15 @@
 package com.tim.d2a.data
 
-import java.net.HttpURLConnection
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
 interface OpenRouterService {
     suspend fun listJsonCapableModels(apiKey: String): List<OpenRouterModel>
+    suspend fun standardTierPrices(apiKey: String, model: String): List<OpenRouterModel> = emptyList()
     suspend fun validateApiKey(apiKey: String)
     suspend fun generateCard(
         apiKey: String,
@@ -203,16 +205,32 @@ internal object StudyCardPrompt {
 
 class OpenRouterClient(
     private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val requestOverride: (suspend (String, String, JSONObject?) -> JSONObject)? = null,
 ) : OpenRouterService {
-    override suspend fun listJsonCapableModels(apiKey: String): List<OpenRouterModel> = withContext(Dispatchers.IO) {
+    private val modelsMutex = kotlinx.coroutines.sync.Mutex()
+    private var cachedModels: List<OpenRouterModel>? = null
+    private var cachedModelKey = ""
+    private var cachedModelsAt = 0L
+
+    override suspend fun listJsonCapableModels(apiKey: String): List<OpenRouterModel> = modelsMutex.withLock {
+        cachedModels?.takeIf { cachedModelKey == apiKey && android.os.SystemClock.elapsedRealtime() - cachedModelsAt < 600_000 }?.let { return@withLock it }
+        val loaded = loadModels(apiKey)
+        cachedModels = loaded
+        cachedModelKey = apiKey
+        cachedModelsAt = android.os.SystemClock.elapsedRealtime()
+        loaded
+    }
+
+    private suspend fun loadModels(apiKey: String): List<OpenRouterModel> = withContext(ioDispatcher) {
         require(apiKey.isNotBlank()) { "Enter an OpenRouter API key to load models." }
-        val response = get("/models?output_modalities=text&supported_parameters=response_format&sort=throughput-high-to-low", apiKey)
+        val response = get("/models?output_modalities=text&supported_parameters=structured_outputs&sort=throughput-high-to-low", apiKey)
         val rows = response.optJSONArray("data") ?: JSONArray()
         val supported = buildList {
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
                 val parameters = row.optJSONArray("supported_parameters") ?: continue
-                if ((0 until parameters.length()).none { parameters.optString(it) == "response_format" }) continue
+                if ((0 until parameters.length()).none { parameters.optString(it) == "structured_outputs" }) continue
                 val modalities = row.optJSONObject("architecture")?.optJSONArray("output_modalities")
                 if (modalities != null && (0 until modalities.length()).none { modalities.optString(it) == "text" }) continue
 
@@ -223,8 +241,8 @@ class OpenRouterClient(
                     OpenRouterModel(
                         id = id,
                         name = name,
-                        promptPricePerMillion = pricing.optString("prompt").toDoubleOrNull()?.times(1_000_000.0) ?: 0.0,
-                        completionPricePerMillion = pricing.optString("completion").toDoubleOrNull()?.times(1_000_000.0) ?: 0.0,
+                        promptPricePerMillion = pricing.optString("prompt").toDoubleOrNull()?.times(1_000_000.0) ?: Double.NaN,
+                        completionPricePerMillion = pricing.optString("completion").toDoubleOrNull()?.times(1_000_000.0) ?: Double.NaN,
                         speedLabel = "",
                     ),
                 )
@@ -233,7 +251,7 @@ class OpenRouterClient(
         supported.mapIndexed { index, model -> model.copy(speedLabel = speedLabel(index, supported.size)) }
     }
 
-    override suspend fun validateApiKey(apiKey: String) = withContext(Dispatchers.IO) {
+    override suspend fun validateApiKey(apiKey: String) = withContext(ioDispatcher) {
         require(apiKey.isNotBlank()) { "Enter an OpenRouter API key first." }
         get("/key", apiKey)
         Unit
@@ -248,7 +266,7 @@ class OpenRouterClient(
         dictionaryEntry: DictionaryEntry?,
         additionalDictionaryEntries: List<DictionaryEntry>,
         lookupDirection: LookupDirection,
-    ): AiCardContent = withContext(Dispatchers.IO) {
+    ): AiCardContent = withContext(ioDispatcher) {
         require(apiKey.isNotBlank()) { "Add an OpenRouter API key in Settings first." }
         require(model.isNotBlank()) { "Choose an OpenRouter model in Settings first." }
 
@@ -256,6 +274,7 @@ class OpenRouterClient(
 
         val request = JSONObject().apply {
             put("model", model)
+            put("service_tier", "default") // Do not inherit workspace Flex/Priority pricing.
             put("temperature", 0.2)
             // Reasoning and visible JSON share this budget on reasoning models.
             put("max_tokens", 8192)
@@ -267,47 +286,34 @@ class OpenRouterClient(
             })
         }
 
-        val endpoint = apiBaseUrl.trimEnd('/') + "/chat/completions"
-        val connection = openRouterConnection(endpoint).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("HTTP-Referer", "https://github.com/timdumol/dict2anki")
-            setRequestProperty("X-Title", "Dict·Anki")
-        }
-
-        try {
-            connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-            val responseCode = connection.responseCode
-            val responseStream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
-            val responseBody = responseStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (responseCode !in 200..299) throw apiError(responseCode, responseBody)
-            parseResponse(responseBody)
-        } finally {
-            connection.disconnect()
-        }
+        parseResponse(request("/chat/completions", apiKey, request).toString())
     }
 
-    private fun get(path: String, apiKey: String? = null): JSONObject {
-        val connection = openRouterConnection(apiBaseUrl.trimEnd('/') + path).apply {
-            requestMethod = "GET"
-            connectTimeout = 20_000
-            readTimeout = 30_000
-            if (!apiKey.isNullOrBlank()) setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
-            setRequestProperty("HTTP-Referer", "https://github.com/timdumol/dict2anki")
-            setRequestProperty("X-Title", "Dict·Anki")
+    private suspend fun get(path: String, apiKey: String? = null): JSONObject =
+        request(path, apiKey.orEmpty())
+
+    private suspend fun request(path: String, key: String, body: JSONObject? = null): JSONObject =
+        requestOverride?.invoke(path, key, body)
+            ?: OpenRouterNetwork.request(apiBaseUrl.trimEnd('/') + path, key, body, if (body == null) 30 else 90)
+
+    override suspend fun standardTierPrices(apiKey: String, model: String): List<OpenRouterModel> = withContext(ioDispatcher) {
+        // Encode path segments so a model id cannot inject query parameters or another route.
+        val encoded = model.split("/").joinToString("/") {
+            java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
         }
-        try {
-            val responseCode = connection.responseCode
-            val responseStream = if (responseCode in 200..299) connection.inputStream else connection.errorStream
-            val responseBody = responseStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (responseCode !in 200..299) throw apiError(responseCode, responseBody)
-            return JSONObject(responseBody)
-        } finally {
-            connection.disconnect()
+        val endpoints = get("/models/$encoded/endpoints", apiKey).getJSONObject("data").getJSONArray("endpoints")
+        buildList {
+            for (index in 0 until endpoints.length()) {
+                val endpoint = endpoints.getJSONObject(index)
+                if (!endpoint.isNull("service_tier") && endpoint.optString("service_tier") != "default") continue
+                if (endpoint.optInt("status", 0) != 0) continue
+                val parameters = endpoint.optJSONArray("supported_parameters") ?: continue
+                if ((0 until parameters.length()).none { parameters.optString(it) == "structured_outputs" }) continue
+                val pricing = endpoint.optJSONObject("pricing") ?: continue
+                val input = pricing.optString("prompt").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: continue
+                val output = pricing.optString("completion").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 } ?: continue
+                add(OpenRouterModel(model, endpoint.optString("provider_name"), input * 1_000_000, output * 1_000_000, ""))
+            }
         }
     }
 
@@ -316,6 +322,13 @@ class OpenRouterClient(
         val choice = response.getJSONArray("choices").getJSONObject(0)
         check(choice.optString("finish_reason") != "length") {
             "The model ran out of output tokens before finishing the card. Please retry or choose another model."
+        }
+        choice.optJSONObject("error")?.let { error ->
+            throw OpenRouterHttpException(error.optInt("code", 502), message =
+                error.optString("message").ifBlank { "OpenRouter could not finish generating the card." })
+        }
+        check(choice.optString("finish_reason") !in listOf("error", "content_filter")) {
+            "The model could not complete the card (${choice.optString("finish_reason")}). Choose another model or revise the input."
         }
         val message = choice.getJSONObject("message")
         check(!message.has("refusal") || message.isNull("refusal")) {
@@ -372,14 +385,6 @@ class OpenRouterClient(
         StudySentence.english(card.productionPrompt)
         require(card.meaning.isNotBlank()) { "The model omitted the English gloss. Please retry." }
         return card
-    }
-
-    private fun apiError(responseCode: Int, responseBody: String): IllegalStateException {
-        if (responseCode == HttpURLConnection.HTTP_UNAUTHORIZED) {
-            return IllegalStateException("OpenRouter rejected this API key. Check that it is correct and active.")
-        }
-        val detail = runCatching { JSONObject(responseBody).optJSONObject("error")?.optString("message") }.getOrNull()
-        return IllegalStateException(detail?.takeIf(String::isNotBlank) ?: "OpenRouter request failed ($responseCode).")
     }
 
     private fun speedLabel(index: Int, count: Int): String {

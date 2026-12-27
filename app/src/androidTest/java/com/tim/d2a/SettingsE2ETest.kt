@@ -4,11 +4,13 @@ import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextClearance
@@ -35,7 +37,7 @@ class SettingsE2ETest {
     @Test
     fun keyValidationAndSearchableJsonModelSelection() {
         service = FakeOpenRouterService()
-        composeRule.activity.runOnUiThread {
+        composeRule.runOnUiThread {
             composeRule.activity.setContent {
                 DictAnkiTheme {
                     DictAnkiApp(openRouterService = service, persistSettings = false)
@@ -54,16 +56,25 @@ class SettingsE2ETest {
         composeRule.onNodeWithTag("openrouter-api-key").performImeAction()
         composeRule.waitUntil(6_000) { service.modelListRequests > 0 }
 
-        composeRule.onNodeWithTag("model-picker-button").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Loading models that support structured output…").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("model-picker-button").performScrollTo().performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.OnClick) { it() }
+        composeRule.waitUntil(5_000) { composeRule.onAllNodesWithTag("model-search-field").fetchSemanticsNodes().isNotEmpty() }
         val modelSearch = composeRule.onNodeWithTag("model-search-field")
         modelSearch.performTextInput("gemini")
         composeRule.onNodeWithTag("model-option:google/gemini-2.5-flash-lite").assertExists()
-        composeRule.onNodeWithText("Fast · Input $0.10 · output $0.40 per 1M tokens").assertExists()
+        composeRule.onNodeWithText("Fast · Catalog min · input $0.10 · output $0.40 per 1M tokens").assertExists()
         composeRule.onNodeWithTag("model-option:unsupported/freeform-model").assertDoesNotExist()
         composeRule.onNodeWithTag("model-option:google/gemini-2.5-flash-lite").performClick()
         composeRule.onNodeWithText("Google: Gemini 2.5 Flash Lite").performScrollTo().assertIsDisplayed()
 
-        composeRule.onNodeWithTag("openrouter-api-key").performTextClearance()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithText("Standard tier · input $0.2 · output $0.8 /M tokens").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Standard tier · input $0.2 · output $0.8 /M tokens").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("openrouter-api-key").performScrollTo().performTextClearance()
         composeRule.onNodeWithTag("openrouter-api-key").performTextInput("invalid-key")
         composeRule.onNodeWithTag("openrouter-api-key").performImeAction()
         composeRule.onNodeWithText("Validate key").performClick()
@@ -112,6 +123,9 @@ class SettingsE2ETest {
                 ),
             )
         }
+
+        override suspend fun standardTierPrices(apiKey: String, model: String) =
+            listOf(OpenRouterModel(model, "Fixture provider", 0.20, 0.80, ""))
 
         override suspend fun validateApiKey(apiKey: String) {
             validationRequests += 1

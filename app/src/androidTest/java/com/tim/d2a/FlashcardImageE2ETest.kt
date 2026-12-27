@@ -103,17 +103,21 @@ class FlashcardImageE2ETest {
                 DictAnkiTheme { DictAnkiApp(preferencesOverride = prefs, openRouterService = TestOpenRouterService()) }
             } }
         }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Options").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Options").performClick()
         rule.waitUntil(5_000) { rule.onAllNodesWithTag("auto-generate-images").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("auto-generate-images").assertIsOn().performClick()
         rule.waitUntil(5_000) { prefs.getString("auto_generate_images", "") == "false" }
         rule.runOnIdle { mount.value++ }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Options").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Options").performClick()
         rule.waitUntil(5_000) { rule.onAllNodesWithTag("auto-generate-images").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("auto-generate-images").assertIsOff()
     }
 
     @Test fun modelAndSortPersistAndGenerationNeedsOnlyOneTapAfterRemount() {
         val prefs = rule.activity.getSharedPreferences("image-flow-test", Context.MODE_PRIVATE)
-        prefs.edit().clear().putString("openrouter_key", "fixture-key")
+        prefs.edit().clear().putBoolean("notification_permission_requested", true).putString("openrouter_key", "fixture-key")
             .putString("draft", DraftStorage.encode(listOf(draft()))).commit()
         val mount = mutableStateOf(0)
         val models = listOf(ImageModel("expensive", "A costly model", null, listOf(ImagePrice("output_image", "image", 0.1))),
@@ -123,7 +127,7 @@ class FlashcardImageE2ETest {
             override suspend fun models(key: String) = models
             override suspend fun generate(context: Context, key: String, model: ImageModel, prompt: String): GeneratedImage {
                 calls++
-                if (calls > 1) error("Fixture generation failed")
+                if (calls > 1) throw OpenRouterHttpException(400, message = "Fixture generation failed")
                 assertEquals("cheap", model.id)
                 assertTrue(prompt.contains("city block"))
                 return GeneratedImage("dictanki_abcd.png", 0.01)
@@ -135,7 +139,8 @@ class FlashcardImageE2ETest {
             } }
         }
         fun openDraft() {
-            rule.waitUntil(5_000) { rule.onAllNodesWithTag("resume-draft").fetchSemanticsNodes().isNotEmpty() }
+            rule.waitUntil(5_000) { rule.onAllNodesWithTag("lookup-screen-list").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("resume-draft"))
             rule.onNodeWithTag("resume-draft").performClick()
             rule.onNodeWithTag("card-editor-screen-list").performScrollToNode(hasTestTag("image-model-picker"))
             rule.onNodeWithTag("image-model-picker").performClick()
@@ -146,15 +151,17 @@ class FlashcardImageE2ETest {
         rule.onNodeWithText("Z affordable model").performClick()
         rule.waitUntil(5_000) { prefs.getString("image_model", "") == "cheap" && prefs.getString("image_sort", "") == "name" }
         rule.runOnIdle { mount.value++ }
-        rule.waitUntil(5_000) { rule.onAllNodesWithTag("resume-draft").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { rule.onAllNodesWithTag("lookup-screen-list").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("resume-draft"))
         rule.onNodeWithTag("resume-draft").performClick()
         rule.onNodeWithTag("card-editor-screen-list").performScrollToNode(hasTestTag("generate-image"))
         rule.waitUntil(5_000) { rule.onAllNodesWithText("Z affordable model").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag("generate-image").performClick()
         rule.waitUntil(5_000) { calls == 1 && DraftStorage.decode(prefs.getString("draft", "[]")!!).firstOrNull()?.imageFilename == "dictanki_abcd.png" }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Generation cost: $0.01").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Generation cost: $0.01").assertExists()
         rule.onNodeWithTag("generate-image").performClick()
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("Fixture generation failed").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Fixture generation failed", substring = true).fetchSemanticsNodes().isNotEmpty() }
         assertEquals("dictanki_abcd.png", DraftStorage.decode(prefs.getString("draft", "[]")!!).single().imageFilename)
     }
 }

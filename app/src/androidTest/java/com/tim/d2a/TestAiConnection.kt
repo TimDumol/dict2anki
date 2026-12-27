@@ -31,6 +31,28 @@ internal class TestOpenRouterService : OpenRouterService {
     ) = AiCardContent(
         spanishWord = "serendipia", spanishContext = "Encontré [[serendipia]] en este viaje.", meaning = dictionaryEntry?.definition ?: "fortunate discovery",
         translation = "", explanation = "", tags = emptyList(),
+        dictionaryNotes = (listOfNotNull(dictionaryEntry) + additionalDictionaryEntries)
+            .joinToString("\n") { "${it.source}: ${it.definition}" },
         productionPrompt = "It was pure [[serendipity]].", productionAnswer = "serendipia", productionContext = "La [[serendipia]] cambió mis planes.",
     )
+}
+
+internal fun reviewGeneratedDraft(rule: ComposeContentTestRule) {
+    rule.waitUntil(10_000) {
+        !CardGenerationService.state.value.running && CardGenerationService.state.value.submitting == 0 && CardGenerationService.state.value.result == null
+    }
+    rule.waitForIdle()
+    if (rule.onAllNodesWithTag("card-editor-screen-list").fetchSemanticsNodes().isNotEmpty()) return
+    if (rule.onAllNodesWithText("More examples · Edit card").fetchSemanticsNodes().isNotEmpty()) {
+        rule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasText("More examples · Edit card"))
+        rule.onNodeWithText("More examples · Edit card").performClick()
+        return
+    }
+    try {
+        rule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("resume-draft"))
+    } catch (error: AssertionError) {
+        rule.onRoot().printToLog("DraftRecoveryTest")
+        throw error
+    }
+    rule.onNodeWithTag("resume-draft").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
 }

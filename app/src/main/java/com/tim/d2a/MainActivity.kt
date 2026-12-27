@@ -15,6 +15,7 @@ class MainActivity : ComponentActivity() {
     private val capture = mutableStateOf<TextCapture?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.tim.d2a.data.OpenRouterNetwork.initialize(applicationContext)
         if (savedInstanceState == null) {
             acceptIntent(intent)
         } else {

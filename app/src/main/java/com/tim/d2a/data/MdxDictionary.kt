@@ -61,8 +61,13 @@ class MdxDictionary(
 
     fun importedInfos(): List<DictionaryInfo> = index?.infos() ?: importedDictionaries.map { it.info }
 
-    fun preview(uri: String, limit: Int = 12): List<DictionaryEntry> =
-        index?.preview(uri, limit) ?: importedDictionaries.firstOrNull { it.info.uri == uri }?.entries?.take(limit).orEmpty()
+    fun preview(uri: String, limit: Int = 12): List<DictionaryEntry> {
+        index?.let { return it.preview(uri, limit) }
+        val entries = importedDictionaries.firstOrNull { it.info.uri == uri }?.entries.orEmpty()
+        return entries.take(limit.coerceAtLeast(0)).flatMap { entry ->
+            resolveDictionaryEntry(entry) { target -> entries.filter { it.headword.equals(target, true) } }
+        }.distinct().take(limit.coerceAtLeast(0))
+    }
 
     fun rename(uri: String, name: String): DictionaryInfo? {
         val cleanName = name.trim()
@@ -181,14 +186,15 @@ class MdxDictionary(
         }
     }
 
-    fun lookup(rawQuery: String, context: String = "", direction: LookupDirection? = null): LookupResult {
+    fun lookup(rawQuery: String, context: String = "", direction: LookupDirection? = null,
+        cancellationSignal: android.os.CancellationSignal? = null): LookupResult {
         val query = rawQuery.trim().replace(Regex("\\s+"), " ").trim('“', '”', '"', '.', ',', '!', '?', '¿', '¡')
         val imported = importedInfos()
         val dictionaryInfo = info(imported)
         if (query.isBlank()) return LookupResult(query, emptyList(), context, dictionaryInfo.name)
         val normalized = query.lowercase(Locale.ROOT)
         val matches = if (index != null) {
-            if (imported.isNotEmpty()) index.search(normalized, direction) else demoEntries.filter { direction == null || (it.source == "Pocket Spanish") == (direction == LookupDirection.SPANISH_TO_ENGLISH) }
+            if (imported.isNotEmpty()) index.search(normalized, direction, cancellationSignal) else demoEntries.filter { direction == null || (it.source == "Pocket Spanish") == (direction == LookupDirection.SPANISH_TO_ENGLISH) }
                 .filter { it.headword.lowercase(Locale.ROOT) == normalized || it.headword.lowercase(Locale.ROOT).contains(normalized) }
         } else {
             importedDictionaries.filter { direction == null || it.info.lookupDirection == null || it.info.lookupDirection == direction }.flatMap { it.entries }.ifEmpty { if (importedDictionaries.isEmpty()) demoEntries.filter { direction == null || (it.source == "Pocket Spanish") == (direction == LookupDirection.SPANISH_TO_ENGLISH) } else emptyList() }
@@ -203,12 +209,17 @@ class MdxDictionary(
         }
         val suggested = if (matches.isEmpty() && direction == LookupDirection.SPANISH_TO_ENGLISH) {
             SpanishLookupSuggestions.candidates(query).flatMap { candidate ->
-                if (index != null) index.search(candidate, direction).filter { it.headword.equals(candidate, true) }
+                if (index != null) index.search(candidate, direction, cancellationSignal).filter { it.headword.equals(candidate, true) }
                 else importedDictionaries.filter { it.info.lookupDirection == null || it.info.lookupDirection == direction }
                     .flatMap { it.entries }.filter { it.headword.equals(candidate, true) }
             }.distinct().take(4)
         } else emptyList()
-        val allMatches = matches.ifEmpty { suggested }
+        val allMatches = matches.ifEmpty { suggested }.flatMap { entry ->
+            resolveDictionaryEntry(entry) { target ->
+                importedDictionaries.filter { it.info.name == entry.source }.flatMap { it.entries }
+                    .filter { it.headword.equals(target, true) }
+            }
+        }.distinct()
         val entries = allMatches.filter { it.headword.equals(query, ignoreCase = true) } +
             allMatches.filterNot { it.headword.equals(query, ignoreCase = true) }.take(4)
         if (entries.isNotEmpty()) return LookupResult(query, entries, context, dictionaryInfo.name)
@@ -467,4 +478,20 @@ private fun dictionaryCharset(encoding: String): Charset = when (encoding.trim()
     "UTF-16", "UTF-16LE" -> Charsets.UTF_16LE
     "UTF-16BE" -> Charsets.UTF_16BE
     else -> runCatching { Charset.forName(encoding.trim()) }.getOrDefault(Charsets.UTF_8)
+}
+
+
+/** Resolve MDX aliases before either UI presentation or AI reference selection. */
+internal fun resolveDictionaryEntry(
+    entry: DictionaryEntry,
+    visited: Set<String> = emptySet(),
+    find: (String) -> List<DictionaryEntry>,
+): List<DictionaryEntry> {
+    val definition = entry.definition.trim().trimEnd('\u0000').trim()
+    if (!definition.startsWith("@@@LINK=", ignoreCase = true)) return listOf(entry)
+    val key = entry.headword.lowercase(java.util.Locale.ROOT)
+    if (key in visited || visited.size >= 16) return emptyList()
+    val target = definition.substringAfter('=').trim()
+    if (target.isBlank()) return emptyList()
+    return find(target).flatMap { resolveDictionaryEntry(it, visited + key, find) }.distinct()
 }

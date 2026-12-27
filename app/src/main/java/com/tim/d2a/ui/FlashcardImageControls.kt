@@ -1,5 +1,7 @@
 package com.tim.d2a.ui
 
+import androidx.compose.foundation.text.input.rememberTextFieldState
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import com.tim.d2a.data.*
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class ImageControls(val isGenerating: Boolean, val content: @Composable () -> Unit)
@@ -36,29 +37,29 @@ internal fun rememberImageControls(
     onSort: (String) -> Unit,
     onChange: (CardDraft) -> Unit,
     service: FlashcardImageService?,
+    busy: Boolean,
+    onGenerate: (CardDraft, ImageModel, String) -> Unit,
 ): ImageControls {
     val context = LocalContext.current
     val client = service ?: remember { FlashcardImageClient() }
-    val scope = rememberCoroutineScope()
     var models by remember { mutableStateOf<List<ImageModel>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    var generating by remember { mutableStateOf(false) }
-    var cost by remember { mutableStateOf<Double?>(null) }
+    val generating = busy
     var picker by rememberSaveable { mutableStateOf(false) }
-    var search by rememberSaveable { mutableStateOf("") }
+    val searchInput = rememberTextFieldState()
+    val search by searchInput
     var customize by rememberSaveable { mutableStateOf(false) }
-    var direction by rememberSaveable(draft.word, draft.meaning) { mutableStateOf("") }
-    val currentDraft by rememberUpdatedState(draft)
-    val change by rememberUpdatedState(onChange)
+    val directionInput = androidx.compose.runtime.key(draft.word, draft.meaning) { rememberTextFieldState() }
+    val direction by directionInput
     val selected = models.firstOrNull { it.id == selectedId }
     LaunchedEffect(client, apiKey, loadAttempt) {
         models = emptyList()
         if (apiKey.isBlank()) return@LaunchedEffect
         loading = true
         error = null
-        try { models = client.models(apiKey) }
+        try { models = OpenRouterNetwork.read { client.models(apiKey) } }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "Could not load image models." }
         finally { loading = false }
@@ -67,6 +68,9 @@ internal fun rememberImageControls(
     val configuration = LocalConfiguration.current
     val targetWidth = with(density) { configuration.screenWidthDp.dp.roundToPx() }.coerceAtLeast(1)
     val targetHeight = with(density) { 240.dp.roundToPx() }.coerceAtLeast(1)
+    // The producer assigns value before and after decoding; Compose lint misses
+    // these assignments in this delegated property with multiple state keys.
+    @android.annotation.SuppressLint("ProduceStateDoesNotAssignValue")
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, draft.imageFilename, targetWidth, targetHeight) {
         value = null
         value = if (draft.imageFilename.isBlank()) null else withContext(Dispatchers.IO) {
@@ -86,7 +90,7 @@ internal fun rememberImageControls(
     if (picker) ModalBottomSheet(onDismissRequest = { picker = false }) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Image model", style = MaterialTheme.typography.titleLarge)
-            OutlinedTextField(search, { search = it }, label = { Text("Search models") }, modifier = Modifier.fillMaxWidth())
+            FormTextField(searchInput, label = { Text("Search models") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(sort == "cost", { onSort("cost") }, label = { Text("Lowest cost") })
                 FilterChip(sort == "name", { onSort("name") }, label = { Text("Name") })
@@ -128,38 +132,39 @@ internal fun rememberImageControls(
                 if (selected == null) TextButton(onClick = { loadAttempt++ }) { Text("Retry") }
             }
             if (!loading && selectedId.isNotBlank() && selected == null && models.isNotEmpty()) Text("Saved model is unavailable. Choose another model.")
-            if (customize) OutlinedTextField(direction, { direction = it }, label = { Text("Optional visual direction") }, enabled = enabled && !generating, modifier = Modifier.fillMaxWidth())
+            if (customize) FormTextField(directionInput, label = { Text("Optional visual direction") }, enabled = enabled && !generating, modifier = Modifier.fillMaxWidth())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    val model = selected ?: return@Button
-                    val requestedDraft = draft
-                    val prompt = FlashcardImagePrompt.build(draft, direction)
-                    generating = true
+                    val model = selected ?: selectedId.takeIf { it.isNotBlank() }?.let { ImageModel(it, it, null, emptyList()) } ?: return@Button
                     error = null
-                    cost = null
-                    scope.launch {
-                        try {
-                            val result = client.generate(context, apiKey, model, prompt)
-                            // Preserve edits made during the request, but never attach to a different sense.
-                            val latest = currentDraft
-                            if (latest.word == requestedDraft.word && latest.meaning == requestedDraft.meaning) {
-                                change(latest.copy(imageFilename = result.filename))
-                                cost = result.cost
-                            } else error = "The expression changed. Generate an image for the updated meaning."
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                        catch (failure: Exception) { error = failure.message ?: "Image generation failed. Try again." }
-                        finally { generating = false }
-                    }
-                }, enabled = enabled && !generating && selected != null && apiKey.isNotBlank(), modifier = Modifier.testTag("generate-image")) {
+                    onGenerate(draft, model, FlashcardImagePrompt.build(draft, direction))
+                }, enabled = enabled && !generating && selectedId.isNotBlank() && apiKey.isNotBlank(), modifier = Modifier.testTag("generate-image")) {
                     Text(if (generating) "Generating…" else if (draft.imageFilename.isBlank()) "Generate image" else "Regenerate")
                 }
                 TextButton(onClick = { customize = !customize }, enabled = enabled && !generating) { Text(if (customize) "Hide options" else "Customize") }
                 if (draft.imageFilename.isNotBlank()) TextButton(onClick = {
-                    onChange(draft.copy(imageFilename = "")); cost = null
+                    onChange(draft.copy(imageFilename = ""))
                 }, enabled = enabled && !generating) { Text("Remove") }
             }
             if (generating) LinearProgressIndicator(Modifier.fillMaxWidth())
-            cost?.let { Text("Generation cost: ${usd(it)}", style = MaterialTheme.typography.bodySmall) }
         }
     }
+}
+
+@Composable
+internal fun ReadingImage(filename: String) {
+    val context = LocalContext.current
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, filename) {
+        value = withContext(Dispatchers.IO) {
+            if (!Regex("dictanki_[a-f0-9-]+\\.png").matches(filename)) return@withContext null
+            val path = File(context.filesDir, "images/$filename").path
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(path, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(path,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+        }
+    }
+    bitmap?.let { Image(it, "Generated vocabulary illustration", Modifier.fillMaxWidth().heightIn(max = 240.dp)) }
 }
