@@ -45,9 +45,12 @@ class MainActivity : ComponentActivity() {
         }
         val text = when (intent?.action) {
             Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)
             Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
             else -> null
         }?.toString()?.trim().orEmpty()
-        if (text.isNotBlank()) capture.value = TextCapture(text, shared = intent?.action == Intent.ACTION_SEND)
+        val asContext = intent?.action == Intent.ACTION_SEND ||
+            intent?.component?.className?.endsWith(".ContextCaptureActivity") == true
+        if (text.isNotBlank()) capture.value = TextCapture(text, shared = asContext)
     }
 }

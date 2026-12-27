@@ -784,8 +784,12 @@ private fun LoadedDictAnkiApp(
                             editingRequestId = null
                             if (query == requestedQuery && contextText == requestedContext && lookupDirection == request.direction) {
                                 query = ""
-                                contextText = ""
-                                contextExpanded = false
+                                if (capture?.shared == true && contextText == capture.text) {
+                                    contextExpanded = true
+                                } else {
+                                    contextText = ""
+                                    contextExpanded = false
+                                }
                                 lookup = LookupResult("", emptyList(), "", dictionaryInfo.name)
                             }
                         }
@@ -1342,7 +1346,7 @@ private fun LookupScreen(
     val wordListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val wordListScope = rememberCoroutineScope()
     var query by queryInput
-    val contextText by contextInput
+    var contextText by contextInput
     var showOptions by rememberSaveable { mutableStateOf(false) }
     var showAddedWords by rememberSaveable { mutableStateOf(false) }
     val dictionaryEntries = if (query.isNotBlank()) result.entries else referenceEntries
@@ -1412,10 +1416,22 @@ private fun LookupScreen(
                         TextButton(onClick = { showOptions = !showOptions }) { Text("Options") }
                     }
                     if (contextExpanded) {
+                        if (contextText.isNotBlank()) {
+                            ContextWordPicker(
+                                contextText = contextText,
+                                selectedQuery = query,
+                                onSelectPhrase = { query = it },
+                            )
+                        }
                         FormTextField(
                             state = contextInput,
                             modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
                             label = { Text("Where did you hear it?") },
+                            trailingIcon = {
+                                if (contextText.isNotBlank()) IconButton(onClick = { contextText = "" }) {
+                                    Icon(Icons.Default.Close, "Clear context")
+                                }
+                            },
                         )
                         val selected = contextText.substring(contextInput.selection.min, contextInput.selection.max).trim()
                         TextButton(onClick = { query = selected }, enabled = selected.isNotBlank(),

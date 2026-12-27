@@ -275,7 +275,6 @@ class OpenRouterClient(
         val request = JSONObject().apply {
             put("model", model)
             put("service_tier", "default") // Do not inherit workspace Flex/Priority pricing.
-            put("temperature", 0.2)
             // Reasoning and visible JSON share this budget on reasoning models.
             put("max_tokens", 8192)
             put("response_format", JSONObject(StudyCardResponseSchema.responseFormat))

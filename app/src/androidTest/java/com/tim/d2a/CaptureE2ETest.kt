@@ -164,4 +164,44 @@ class CaptureE2ETest {
         rule.onNodeWithText("Where did you hear it?").assertTextContains(sentence)
         rule.onNodeWithText("Word or phrase").assertTextContains("me apetece")
     }
+
+    @Test fun sharedSentenceAllowsTappingWordsForSingleAndMultiWordPhrase() {
+        val sentence = "¡Hoy me apetece salir contigo!"
+        send(Intent.ACTION_SEND, Intent.EXTRA_TEXT, sentence)
+        rule.waitUntil(10_000) { rule.onAllNodesWithText(sentence).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("context-word-picker").assertExists()
+
+        rule.onNodeWithTag("context-word-1").performScrollTo().performClick()
+        rule.onNodeWithText("Word or phrase").assertTextContains("me")
+        rule.onNodeWithTag("generate-card").assertIsEnabled()
+
+        rule.onNodeWithTag("context-word-2").performScrollTo().performClick()
+        rule.onNodeWithText("Word or phrase").assertTextContains("me apetece")
+        rule.onNodeWithTag("generate-card").assertIsEnabled()
+
+        rule.onNodeWithTag("context-word-4").performScrollTo().performClick()
+        rule.onNodeWithText("Word or phrase").assertTextContains("contigo")
+        rule.onNodeWithTag("generate-card").assertIsEnabled()
+
+        rule.onNodeWithTag("context-word-4").performScrollTo().performClick()
+        rule.onNodeWithText("Word or phrase").assertTextContains("")
+        rule.onAllNodes(hasTestTag("generate-card") and isEnabled()).assertCountEquals(0)
+    }
+
+    @Test fun processTextContextAliasOpensShortSentenceAsContext() {
+        val sentence = "Hoy me apetece salir"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val intent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+            component = android.content.ComponentName(context.packageName, "com.tim.d2a.ContextCaptureActivity")
+            type = "text/plain"
+            putExtra(Intent.EXTRA_PROCESS_TEXT, sentence)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        rule.runOnUiThread { InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(rule.activity, intent) }
+        rule.waitUntil(10_000) { rule.onAllNodesWithText(sentence).fetchSemanticsNodes().isNotEmpty() }
+        rule.onAllNodes(hasTestTag("generate-card") and isEnabled()).assertCountEquals(0)
+        rule.onNodeWithTag("context-word-2").performScrollTo().performClick()
+        rule.onNodeWithText("Word or phrase").assertTextContains("apetece")
+        rule.onNodeWithTag("generate-card").assertIsEnabled()
+    }
 }
