@@ -103,8 +103,11 @@ internal class FlashcardImageClient(
                 (0 until rows.length()).map { index -> async {
                     val row = rows.getJSONObject(index)
                     val id = row.getString("id")
+                    val encodedId = id.split("/").joinToString("/") {
+                        java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+                    }
                     val endpoints = semaphore.withPermit {
-                        try { request("/images/models/$id/endpoints", key).optJSONArray("endpoints") }
+                        try { request("/images/models/$encodedId/endpoints", key).optJSONArray("endpoints") }
                         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                         catch (failure: Exception) {
                             if (failure is java.io.IOException || failure is OpenRouterHttpException || failure is GenerationDeferredException) throw failure
@@ -156,5 +159,18 @@ internal class FlashcardImageClient(
         try { File(directory, filename).outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
         finally { bitmap.recycle() }
         GeneratedImage(filename, response.optJSONObject("usage")?.optString("cost")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 })
+    }
+}
+
+internal fun cleanupOrphanedImages(filesDir: File, referencedFilenames: Set<String>) {
+    val imageName = Regex("dictanki_[a-f0-9-]+\\.png")
+    // Fixed private subdirectory; only deletes files matching locally generated UUID PNG pattern.
+    // foxguard: ignore[kt/no-path-traversal]
+    val directory = File(filesDir, "images")
+    if (!directory.isDirectory) return
+    directory.listFiles()?.forEach { file ->
+        if (file.isFile && imageName.matches(file.name) && file.name !in referencedFilenames) {
+            file.delete()
+        }
     }
 }

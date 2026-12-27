@@ -200,12 +200,15 @@ class MdxDictionary(
             importedDictionaries.filter { direction == null || it.info.lookupDirection == null || it.info.lookupDirection == direction }.flatMap { it.entries }.ifEmpty { if (importedDictionaries.isEmpty()) demoEntries.filter { direction == null || (it.source == "Pocket Spanish") == (direction == LookupDirection.SPANISH_TO_ENGLISH) } else emptyList() }
                 .filter { it.headword.lowercase(Locale.ROOT) == normalized || it.headword.lowercase(Locale.ROOT).contains(normalized) }
         }.distinct().ifEmpty {
-            val available = if (importedDictionaries.isEmpty()) demoEntries.filter {
-                direction == null || (it.source == "Pocket Spanish") == (direction == LookupDirection.SPANISH_TO_ENGLISH)
-            } else importedDictionaries.filter {
-                direction == null || it.info.lookupDirection == null || it.info.lookupDirection == direction
-            }.flatMap { it.entries }
-            available.filter { foldHeadword(it.headword) == foldHeadword(query) }
+            if (index != null && imported.isNotEmpty()) emptyList()
+            else {
+                val available = if (importedDictionaries.isEmpty()) demoEntries.filter {
+                    direction == null || (it.source == "Pocket Spanish") == (direction == LookupDirection.SPANISH_TO_ENGLISH)
+                } else importedDictionaries.filter {
+                    direction == null || it.info.lookupDirection == null || it.info.lookupDirection == direction
+                }.flatMap { it.entries }
+                available.filter { foldHeadword(it.headword) == foldHeadword(query) }
+            }
         }
         val suggested = if (matches.isEmpty() && direction == LookupDirection.SPANISH_TO_ENGLISH) {
             SpanishLookupSuggestions.candidates(query).flatMap { candidate ->

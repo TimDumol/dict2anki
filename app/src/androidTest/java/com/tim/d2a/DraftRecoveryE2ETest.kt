@@ -57,11 +57,13 @@ class DraftRecoveryE2ETest {
         rule.onNodeWithTag("lookup-screen-list").performScrollToNode(hasTestTag("resume-draft"))
         rule.onNodeWithTag("resume-draft").performClick()
         rule.onNodeWithTag("reject-word").performClick()
+        rule.onNodeWithTag("confirm-reject-word").performClick()
         rule.waitUntil(5_000) {
             DraftStorage.decode(prefs.getString("draft", "[]").orEmpty()).singleOrNull()?.word == "tarde" &&
                 prefs.getString("draft_archive", null) == "[]"
         }
         rule.onNodeWithTag("reject-word").performClick()
+        rule.onNodeWithTag("confirm-reject-word").performClick()
         rule.waitUntil(5_000) { prefs.getString("draft", null) == "[]" }
         rule.onNodeWithTag("resume-draft").assertDoesNotExist()
         rule.runOnIdle { mount.value++ }

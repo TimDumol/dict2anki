@@ -130,6 +130,13 @@ class AnkiStudyNoteSpecTest {
         AnkiStudyNoteSpec.buildFields(draft().copy(imageFilename = "../private.png"))
     }
 
+    @Test fun sourceFieldOmitsTrailingSeparatorWhenTagsAreBlankAndNightModeCssIsPresent() {
+        assertEquals("Dict·Anki", values(draft().copy(tags = ""))["Source"])
+        assertEquals("Dict·Anki", values(draft().copy(tags = "   "))["Source"])
+        assertEquals("Dict·Anki · Spanish", values(draft().copy(tags = " Spanish "))["Source"])
+        assertTrue(AnkiStudyNoteSpec.css.contains(".nightMode .direction, .nightMode .reference, .night_mode .direction, .night_mode .reference"))
+    }
+
     private fun values(draft: CardDraft) = AnkiStudyNoteSpec.fields.zip(AnkiStudyNoteSpec.buildFields(draft)).toMap()
     private fun draft() = CardDraft(word = "tarde", context = "Llegué [[tarde]] a casa.", meaning = "late",
         translation = "I got home late.", explanation = "A time expression.", definitions = "Dictionary definition.",

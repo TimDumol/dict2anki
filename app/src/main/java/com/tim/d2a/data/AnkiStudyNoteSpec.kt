@@ -154,7 +154,7 @@ internal object AnkiStudyNoteSpec {
             draft.productionAlternatives.filter { runCatching { StudySentence.spanish(it.sentence, draft.productionAnswer) }.isSuccess }
         return listOf(
             draft.word, spanish.text, draft.word, draft.meaning, draft.translation, draft.explanation,
-            draft.definitions, "Dict·Anki · ${draft.tags}", if (draft.includeProduction) "1" else "",
+            draft.definitions, if (draft.tags.isBlank()) "Dict·Anki" else "Dict·Anki · ${draft.tags.trim()}", if (draft.includeProduction) "1" else "",
             english?.text ?: draft.productionPrompt, draft.productionAnswer,
             spanish.before, spanish.target, spanish.after,
             english?.before.orEmpty(), english?.target.orEmpty(), english?.after.orEmpty(),

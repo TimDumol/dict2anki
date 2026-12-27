@@ -50,11 +50,14 @@ class CardGenerationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
         if (intent?.action == REJECT) {
-            val id = intent.getStringExtra("requestId") ?: return START_NOT_STICKY
-            rejected.add(id)
-            pendingTasks.removeAll { it.savedId == id }
-            if (activeSavedId == id) activeTask?.cancel()
-            mutableState.update { it.copy(queued = pendingTasks.map { task -> task.phrase }, scheduledSavedIds = it.scheduledSavedIds - id) }
+            val id = intent.getStringExtra("requestId")
+            if (id != null) {
+                rejected.add(id)
+                pendingTasks.removeAll { it.savedId == id }
+                if (activeSavedId == id) activeTask?.cancel()
+                mutableState.update { it.copy(queued = pendingTasks.map { task -> task.phrase }, scheduledSavedIds = it.scheduledSavedIds - id) }
+            }
+            if (job == null) stopSelf(startId)
             return START_NOT_STICKY
         }
         if (intent?.action == CANCEL) {
@@ -298,7 +301,9 @@ class CardGenerationService : Service() {
         const val REVIEW = "com.tim.d2a.REVIEW_GENERATED_CARD"
         private const val REJECT = "com.tim.d2a.REJECT_GENERATION"
         internal fun reject(context: Context, id: String) {
-            context.startService(Intent(context, CardGenerationService::class.java).setAction(REJECT).putExtra("requestId", id))
+            if (state.value.running) {
+                context.startService(Intent(context, CardGenerationService::class.java).setAction(REJECT).putExtra("requestId", id))
+            }
         }
         private const val CANCEL = "com.tim.d2a.CANCEL_GENERATION"
         private const val PROGRESS = 1001

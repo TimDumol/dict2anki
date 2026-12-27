@@ -51,7 +51,7 @@ internal fun rememberImageControls(
     val searchInput = rememberTextFieldState()
     val search by searchInput
     var customize by rememberSaveable { mutableStateOf(false) }
-    val directionInput = androidx.compose.runtime.key(draft.word, draft.meaning) { rememberTextFieldState() }
+    val directionInput = androidx.compose.runtime.key(draft.noteKey) { rememberTextFieldState() }
     val direction by directionInput
     val selected = models.firstOrNull { it.id == selectedId }
     LaunchedEffect(client, apiKey, loadAttempt) {
@@ -88,7 +88,7 @@ internal fun rememberImageControls(
         }
     }
     if (picker) ModalBottomSheet(onDismissRequest = { picker = false }) {
-        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Image model", style = MaterialTheme.typography.titleLarge)
             FormTextField(searchInput, label = { Text("Search models") }, modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,7 +138,7 @@ internal fun rememberImageControls(
                     val model = selected ?: selectedId.takeIf { it.isNotBlank() }?.let { ImageModel(it, it, null, emptyList()) } ?: return@Button
                     error = null
                     onGenerate(draft, model, FlashcardImagePrompt.build(draft, direction))
-                }, enabled = enabled && !generating && selectedId.isNotBlank() && apiKey.isNotBlank(), modifier = Modifier.testTag("generate-image")) {
+                }, enabled = enabled && !generating && selectedId.isNotBlank() && apiKey.isNotBlank() && (loading || models.isEmpty() || selected != null), modifier = Modifier.testTag("generate-image")) {
                     Text(if (generating) "Generating…" else if (draft.imageFilename.isBlank()) "Generate image" else "Regenerate")
                 }
                 TextButton(onClick = { customize = !customize }, enabled = enabled && !generating) { Text(if (customize) "Hide options" else "Customize") }

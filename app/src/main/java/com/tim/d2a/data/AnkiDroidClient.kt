@@ -142,7 +142,12 @@ open class AnkiDroidClient(private val context: Context, providerAuthority: Stri
             check(receipts.edit().putString(receiptKey, "pending").commit()) {
                 "Could not store a save receipt. Free device storage and try again. No note was added."
             }
-            val inserted = resolver.insert(notes, values)
+            val inserted = try {
+                resolver.insert(notes, values)
+            } catch (e: SecurityException) {
+                receipts.edit().remove(receiptKey).commit()
+                throw e
+            }
             if (inserted == null) {
                 receipts.edit().remove(receiptKey).commit()
                 error("AnkiDroid rejected the new note")
@@ -173,7 +178,9 @@ open class AnkiDroidClient(private val context: Context, providerAuthority: Stri
         check("0" in cardOrdinals && (draft.includeProduction == ("1" in cardOrdinals))) {
             "AnkiDroid added the note but did not generate the expected Recognition and Vocabulary Production cards."
         }
-        noteUri.lastPathSegment?.toLongOrNull() ?: error("AnkiDroid returned an invalid note id")
+        val noteId = noteUri.lastPathSegment?.toLongOrNull() ?: error("AnkiDroid returned an invalid note id")
+        receipts.edit().remove(receiptKey).apply()
+        noteId
     }
 
     private fun validateStudyModel(modelId: Long) {

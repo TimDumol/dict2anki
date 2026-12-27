@@ -38,4 +38,20 @@ class FlashcardImageTest {
         assertTrue(prompt.contains("rotates through different examples"))
         assertTrue(prompt.contains("thumbnail size"))
     }
+
+    @Test fun cleanupOrphanedImagesDeletesOnlyUnreferencedGeneratedPngs() {
+        val tempDir = java.nio.file.Files.createTempDirectory("dictanki-images-test").toFile()
+        try {
+            val imagesDir = java.io.File(tempDir, "images").apply { mkdirs() }
+            val keep = java.io.File(imagesDir, "dictanki_11111111-1111-1111-1111-111111111111.png").apply { writeBytes(byteArrayOf(1)) }
+            val orphan = java.io.File(imagesDir, "dictanki_22222222-2222-2222-2222-222222222222.png").apply { writeBytes(byteArrayOf(2)) }
+            val unrelated = java.io.File(imagesDir, "notes.txt").apply { writeText("keep me") }
+            cleanupOrphanedImages(tempDir, setOf(keep.name))
+            assertTrue(keep.exists())
+            assertFalse(orphan.exists())
+            assertTrue(unrelated.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

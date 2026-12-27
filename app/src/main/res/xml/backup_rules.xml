@@ -3,4 +3,5 @@
     <!-- Credentials and Keystore-bound ciphertext must stay on this device. -->
     <exclude domain="sharedpref" path="dict_anki_secure.xml" />
     <exclude domain="sharedpref" path="dict_anki_settings.xml" />
+    <exclude domain="sharedpref" path="anki_save_receipts.xml" />
 </full-backup-content>
