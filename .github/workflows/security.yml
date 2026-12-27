@@ -33,7 +33,7 @@ jobs:
     steps:
       - name: Authorize exact source commit without checking out code
         id: authorize
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             const ownerId = 49169;
@@ -129,7 +129,7 @@ jobs:
     steps:
       - name: Check out authorized source and full history
         # zizmor: ignore[dangerous-triggers] Only owner-only, same-repo commits pass authorize; no secrets/write token.
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.authorize.outputs.sha }}
           fetch-depth: 0
@@ -169,14 +169,14 @@ jobs:
     steps:
       - name: Check out authorized source
         # zizmor: ignore[dangerous-triggers] Only owner-only, same-repo commits pass authorize; no secrets/write token.
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.authorize.outputs.sha }}
           persist-credentials: false
       - name: Test authorization policy
         run: node .github/tests/authorization.test.cjs
       - name: Set up Java
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '17'
@@ -188,7 +188,7 @@ jobs:
           echo "$GRADLE_SHA256  $RUNNER_TEMP/gradle.zip" | sha256sum --check --strict
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
       - name: Verify Android SDK packages
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"'
       - name: Test, lint, and build APKs
         run: '"$RUNNER_TEMP/gradle-8.9/bin/gradle" --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease'
       - name: Prepare APKs and checksums
