@@ -116,7 +116,10 @@ jobs:
 
   scan:
     needs: authorize
-    if: needs.authorize.outputs.sha != ''
+    # Recheck on every job: an individual-job rerun can reuse a previous gate's outputs.
+    if: >-
+      needs.authorize.outputs.sha != '' && github.actor_id == '49169' &&
+      github.triggering_actor == 'TimDumol' && github.repository == 'TimDumol/dict2anki'
     name: ${{ matrix.scanner }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -161,7 +164,10 @@ jobs:
 
   build:
     needs: authorize
-    if: needs.authorize.outputs.sha != ''
+    # Recheck on every job: an individual-job rerun can reuse a previous gate's outputs.
+    if: >-
+      needs.authorize.outputs.sha != '' && github.actor_id == '49169' &&
+      github.triggering_actor == 'TimDumol' && github.repository == 'TimDumol/dict2anki'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

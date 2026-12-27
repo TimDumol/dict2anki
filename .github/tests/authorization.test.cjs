@@ -118,6 +118,13 @@ test('workflow keeps all executable jobs behind authorization', () => {
   assert.equal((workflow.match(/needs: authorize/g) || []).length, 2);
   assert.match(workflow, /needs: \[authorize, scan, build\]/);
   assert.equal((workflow.match(/contents: write/g) || []).length, 1);
+  for (const job of ['authorize', 'scan', 'build', 'release']) {
+    const body = workflow.split(`  ${job}:\n`)[1].split(/\n  [a-z]+:/)[0];
+    const guard = body.split('    if: >-\n')[1].split(/\n    [a-z-]+:/)[0];
+    assert.match(guard, /github\.actor_id == '49169'/, `${job} checks original actor`);
+    assert.match(guard, /github\.triggering_actor == 'TimDumol'/,
+      `${job} checks rerunner independently of a cached authorization result`);
+  }
   for (const action of workflow.matchAll(/uses: ([^\s]+)/g)) {
     assert.match(action[1], /@[a-f0-9]{40}$/);
   }

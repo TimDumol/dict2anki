@@ -10,7 +10,9 @@ The workflow accepts ordinary pushes to `main` and PR open/synchronize/reopen
 notifications targeting `main`. There is no manual, schedule, `workflow_run`, tag,
 or plain `pull_request` entry point. Every executable job depends on the gate.
 The outer condition checks repository identity, owner ID, actor ID, sender ID,
-and rerun initiator. The gate independently resolves the rerun initiator's ID.
+and rerun initiator. The gate independently resolves the rerun initiator's ID. Every downstream job
+also checks the rerun initiator, including individual-job reruns that reuse an
+earlier authorization job's outputs.
 
 PR workflow code comes from the trusted default branch (`pull_request_target`),
 so a PR cannot edit away its own gate. Before checkout, GitHub's API must confirm:
